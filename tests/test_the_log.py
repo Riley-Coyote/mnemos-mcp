@@ -212,6 +212,88 @@ def test_the_persons_name_comes_from_the_flag_or_the_environment(mind, monkeypat
     assert Exporter.for_scope(agent_id=AGENT, person="Riley").export()[0]["identity"]["person"] == "Riley"
 
 
+def test_a_mind_the_human_named_is_called_by_its_name_and_its_signed_memories_are_its_own():
+    """A persona the human named Rowan, running on a vendor model: it
+    introduces itself with the model's id and its name, and signs with the
+    name. The page is titled Rowan, and the name goes to the page so its
+    memories signed Rowan read as its own, not a colleague's. Introducing
+    itself again without a name keeps it."""
+    rt = runtime()
+    try:
+        rt.introduce("gpt-5.1", agent_name="Rowan")
+        rt.capture("The garden gate sticks after rain.", signed_as="Rowan")
+        rt.introduce("gpt-5.1")
+    finally:
+        rt.close()
+
+    life, memories = Exporter.for_scope(agent_id=AGENT).export()
+
+    who = life["identity"]
+    assert (who["name"], who["agentName"], who["model"]) == ("Rowan", "Rowan", "gpt-5.1")
+    assert [m["model"] for m in memories["memories"]] == ["Rowan"]
+
+
+def test_a_name_another_model_line_gave_itself_is_not_this_ones():
+    """Another line introducing itself with no name clears the name (as it
+    always has), and the page goes back to the model's name."""
+    rt = runtime()
+    try:
+        rt.introduce("gpt-5.1", agent_name="Rowan")
+        rt.introduce(OPUS)
+    finally:
+        rt.close()
+    who = Exporter.for_scope(agent_id=AGENT).export()[0]["identity"]
+    assert (who["name"], who["agentName"]) == ("Opus 5.5", "")
+
+
+def test_with_the_operators_model_set_the_page_reads_the_model_that_signs(monkeypatch):
+    """MNEMOS_AGENT_MODEL signs every write, whatever the agent declares, so
+    the introduction stores it for the page, not the declared id: else every
+    memory would read as a colleague's."""
+    monkeypatch.setenv("MNEMOS_AGENT_MODEL", "gpt-5.1")
+    rt = runtime()
+    try:
+        rt.introduce("Rowan", agent_name="Rowan")
+        rt.capture("The ferry runs late on Sundays.")
+        assert rt._get_meta("agent_model") == "gpt-5.1"
+    finally:
+        rt.close()
+
+    life, memories = Exporter.for_scope(agent_id=AGENT).export()
+
+    who = life["identity"]
+    assert (who["name"], who["agentName"], who["model"]) == ("Rowan", "Rowan", "gpt-5.1")
+    assert [m["model"] for m in memories["memories"]] == ["gpt-5.1"]
+
+
+def test_an_hour_says_nothing_was_kept_only_when_its_guard_fired(mind):
+    """The page says an hour's words were set aside only when the hour's own
+    record says so, never from whose model the hour ran as: an hour that ran
+    as another model than the one that last introduced itself, and was kept,
+    is not ``guarded``."""
+    hours = Path.home() / ".mnemos" / "hours" / AGENT
+    now = datetime.now(timezone.utc).isoformat()
+    with (hours / "hours.jsonl").open("a") as records:
+        for record in (
+            {"id": "01K6WQKEPTSONNET0000000001", "kind": "mine", "started_at": now, "ended_at": now,
+             "model": "claude-sonnet-5", "status": "done", "reason": "", "store": "live"},
+            {"id": "01K6WQGUARDED0000000000001", "kind": "mine", "started_at": now, "ended_at": now,
+             "model": "claude-haiku-5", "status": "skipped", "store": "live",
+             "reason": "The hour ran as claude-haiku-5, not claude-opus-5-5, so nothing it wrote was kept.",
+             "discarded_ids": []},
+            {"id": "01K6WQBUSY0000000000000001", "kind": "mine", "started_at": now, "ended_at": now,
+             "status": "skipped", "reason": "Another hour is running.", "store": "live"},
+        ):
+            records.write(json.dumps(record) + "\n")
+
+    life = Exporter.for_scope(agent_id=AGENT).export()[0]
+
+    guarded = {hour["id"]: hour["guarded"] for hour in life["hours"]}
+    assert guarded == {"01K6WQBUSY0000000000000001": False, "01K6WQGUARDED0000000000001": True,
+                       "01K6WQKEPTSONNET0000000001": False, HOUR: False}
+    assert log_export.guarded({"status": "done", "discarded_ids": ["journal_x"]})
+
+
 def test_a_practice_hour_is_read_from_its_copy(mind, monkeypatch):
     """A practice hour wrote in a copy of the store; its words are read from
     the copy, read-only, and are not in the real memory."""

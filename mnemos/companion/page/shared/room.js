@@ -8,7 +8,7 @@
  */
 
 import { SHARED, onlyRead, esc, at, clock, dayKey, dayName, longDay, shortDay, plural, putTo, question, firstLine, opening, titleOf, signedBy, person,
-  forPerson, temperature, tempWord, KIND, ASK, ASK_ORDER, RELATION, trailSentence, modelName, sameModel } from './words.js';
+  forPerson, temperature, tempWord, KIND, ASK, ASK_ORDER, RELATION, trailSentence, modelName, ownSignature } from './words.js';
 
 import { telling, setTelling, canTell, refused } from './tell.js';
 import { herbariumOf, lifeOf, lifeWords, mountLife } from './specimens.js';
@@ -204,7 +204,7 @@ export class Room {
       const pics = h.made.map((p) => life.studio.find((f) => f.path === p)).filter((f) => f && f.picture);
       const ok = h.status === 'done' && !h.reason;
       const facts = [
-        h.modelName ? (h.model && who.model && !sameModel(h.model, who.model) ? `<span class="flag">ran as ${esc(h.modelName)}; nothing it wrote was kept</span>` : `ran as ${esc(h.modelName)}`) : null,
+        h.modelName ? (h.guarded ? `<span class="flag">ran as ${esc(h.modelName)}; nothing it wrote was kept</span>` : `ran as ${esc(h.modelName)}`) : null,
         h.practice ? (h.check === 'rows' ? (h.untouched === false ? '<span class="flag">left something in the real memory</span>' : 'real memory untouched') : 'checked the older way') : null,
         h.refused.length ? `<span class="flag">refused: ${[...new Set(h.refused)].map(esc).join(', ')}</span>` : 'nothing refused',
         ok ? null : `<span class="flag">${esc(h.reason || h.status)}</span>`,
@@ -232,7 +232,7 @@ export class Room {
       // its notes often open with a signature line ("Left by …, date, session …"); preview what comes after it
       const l = it.l, lines = l.text.split('\n').filter((x) => x.trim());
       const lead = lines.length > 1 && /^left by /i.test(lines[0]) ? lines.slice(1).join('\n') : l.text;
-      return `<div class="ev slim">${t}<div class="b">${kind('Note to itself', l.model && !sameModel(l.model, who.model) ? `<span class="aside">signed ${esc(modelName(l.model))}</span>` : '')}
+      return `<div class="ev slim">${t}<div class="b">${kind('Note to itself', l.model && !ownSignature(l.model, who) ? `<span class="aside">signed ${esc(modelName(l.model))}</span>` : '')}
         <div class="sub one">${esc(firstLine(lead, 200))}</div>
         <details data-key="left-${esc(l.at)}"><summary>Read it</summary><div class="text plain">${esc(l.text)}</div></details></div></div>`;
     }
@@ -292,7 +292,7 @@ export class Room {
     const { mems } = this.ctx(), heat = this.ctx().heat;
     const q = this.s.query.trim().toLowerCase(), f = this.s.filter, s = this.s.sort;
     let out = mems.filter((m) => f === 'all' || (f === 'lessons' ? m.lesson : f === 'standing' ? m.standing : f === 'asked' ? m.asked
-      : f === 'quiet' ? m.state === 'dormant' : f === 'warm' ? heat && heat(m.id) > 0.05 : f === 'colleagues' ? m.model && !sameModel(m.model, this.ctx().who.model)
+      : f === 'quiet' ? m.state === 'dormant' : f === 'warm' ? heat && heat(m.id) > 0.05 : f === 'colleagues' ? m.model && !ownSignature(m.model, this.ctx().who)
       : f === 'new' ? this.isNew(m) : true));
     if (q) out = out.filter((m) => (m.content + ' ' + (m.impact || '')).toLowerCase().includes(q));
     const t = (m) => Date.parse(m.born);
@@ -306,7 +306,7 @@ export class Room {
   rowMeta(m) {
     const heat = this.ctx().heat, { who } = this.ctx();
     const tags = [m.lesson ? 'a lesson' : null, m.standing ? 'standing' : null, m.asked ? 'asked about' : null, m.state === 'dormant' ? 'gone quiet' : null,
-      m.model && !sameModel(m.model, who.model) ? modelName(m.model) : null].filter(Boolean);
+      m.model && !ownSignature(m.model, who) ? modelName(m.model) : null].filter(Boolean);
     return `${this.isNew(m) ? '<span class="k new"><span class="unread" aria-hidden="true"></span>new</span>' : ''}<span>${shortDay(at(m.born))}</span>${tags.map((x) => `<span class="k2">${esc(x)}</span>`).join('')}${heat && heat(m.id) > 0.05 ? '<span class="warm">warm from its hours</span>' : ''}${m.recalls ? `<span>recalled ${m.recalls}×</span>` : ''}`;
   }
   /* formed since the person was last here */
@@ -315,7 +315,7 @@ export class Room {
     const { mems } = this.ctx(), all = this.list(), heat = this.ctx().heat;
     const fresh = mems.filter((m) => this.isNew(m)).length;
     const chip = (g, v, label) => `<button class="chip" data-${g}="${v}" aria-pressed="${this.s[g] === v}">${label}</button>`;
-    const colleagues = mems.some((m) => m.model && !sameModel(m.model, this.ctx().who.model));
+    const colleagues = mems.some((m) => m.model && !ownSignature(m.model, this.ctx().who));
     const orders = [['newest', 'Newest'], ['oldest', 'Oldest'], ['recalled', 'Most recalled'], ['connected', 'Most connected'], ['easiest', 'Easiest to reach']];
     return `<div class="tools${this.sticky ? ' stick' : ''}"><div class="tools-top">
         <label class="searchw"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><input class="search" id="room-search" type="search" placeholder="Search its memory" value="${esc(this.s.query)}" aria-label="Search its memory"></label>
@@ -378,7 +378,7 @@ export class Room {
     return '<p class="note-k">It holds its beliefs in its own words, and lightly. Each rests on a memory you can open.</p>' + life.beliefs.map((b) => {
       const id = (b.supports || []).find((s) => byId.has(s)), m = id ? mems[byId.get(id)] : null;
       const h = b.history || [], down = h.filter((x) => (x.to ?? 0) < (x.from ?? 0)).length, up = h.filter((x) => (x.to ?? 0) > (x.from ?? 0)).length;
-      const rests = !m ? 'resting on no memory in view' : m.model && !sameModel(m.model, who.model) ? `rests on a memory ${modelName(m.model)} wrote, a colleague` : 'rests on a memory of its own';
+      const rests = !m ? 'resting on no memory in view' : m.model && !ownSignature(m.model, who) ? `rests on a memory ${modelName(m.model)} wrote, a colleague` : 'rests on a memory of its own';
       return `<div class="belief"><div class="words">${esc(b.text)}</div><div class="held" aria-hidden="true"><i style="width:${Math.round(b.confidence * 100)}%"></i></div>
         <div class="sign">Held at ${Math.round(b.confidence * 100)}% · ${esc(rests)}${down ? ` · lowered ${plural(down, 'time')}${up ? ', then raised again' : ''}` : ''}</div>
         ${m ? `<ul class="rows"><li><button class="rowb" data-mem="${esc(m.id)}"><div class="meta"><span>The memory it rests on</span></div><div class="words">${esc(m.content)}</div></button></li></ul>` : ''}</div>`;

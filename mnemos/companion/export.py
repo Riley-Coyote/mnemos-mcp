@@ -9,10 +9,11 @@ reads it again only then.
 Which mind: the scope the one resolver gives (``resolve_scope``: flags, then
 the environment, then ~/.mnemos/config.json, then Mnemos's defaults). The
 person's name is ``--person-name`` or MNEMOS_PERSON_NAME; with none, the page
-says "you". The mind's name comes from the model that signs its memories,
-named the way Mnemos names it (``authorship.display_name``), never from a
-store's agent_name, which is whatever the last session to introduce itself
-under this scope said.
+says "you". The mind's name is the one the human gave it, when it introduced
+itself with one (the store's agent_name, kept while the same model line goes
+on introducing itself); else the model that signs its memories, named the way
+Mnemos names it (``authorship.display_name``). A memory is the mind's own when
+its signature is that model's or that name; any other is a colleague's.
 
 What it reads, and never writes:
 
@@ -52,7 +53,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ..authorship import display_name
+from ..authorship import display_name, model_line
 from ..simple_scope import MnemosScope, named_in_the_environment, resolve_scope
 from ..store.sqlite_store import RETIRED_REFLECTION_KINDS
 
@@ -214,14 +215,28 @@ class _Reading:
                     f"SELECT * FROM notes WHERE {clause} {where} ORDER BY created_at DESC",
                     (*scope, *params))]
 
+    def meta(self, name: str) -> str:
+        """One of this scope's introductions as the store keeps it, or ``""``."""
+        if not self.has("meta"):
+            return ""
+        key = f"simple:{self.scope.agent_id}:{self.scope.person_id}:{self.scope.project_scope}:{name}"
+        row = self.c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return (row[0] or "") if row else ""
+
+    def name(self, model: str) -> str:
+        """The name the mind was given, when it introduced itself with one and
+        that introduction is of ``model``'s line (introduce clears a name when
+        another line introduces itself without one); else ``""``."""
+        name = " ".join(self.meta("agent_name").split())
+        giver = self.meta("agent_name_model")
+        if not name or not model or not giver:
+            return ""
+        return name if (model_line(model) or model.strip().lower()) == giver else ""
+
     def model(self) -> str:
         """The model that signs this mind's memories: the one that introduced
         itself under this scope, else the newest signature on its own words."""
-        model = ""
-        if self.has("meta"):
-            key = f"simple:{self.scope.agent_id}:{self.scope.person_id}:{self.scope.project_scope}:agent_model"
-            row = self.c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-            model = row[0] if row else ""
+        model = self.meta("agent_model")
         if not model and {"author_model", "author_kind"} <= self.columns("engrams"):
             clause, scope = self.scoped("engrams", owner="owner_agent_id")
             row = self.c.execute(
@@ -383,6 +398,17 @@ class _Reading:
                 for r in self.c.execute(
                     f"SELECT content, created_at, {self.col('hypomnema_entries', 'author_model')} "
                     f"FROM hypomnema_entries WHERE {clause} ORDER BY created_at DESC LIMIT 40", scope)]
+
+
+def guarded(record: dict) -> bool:
+    """Whether an hour's record says its guard fired: what it wrote was set
+    aside (``discarded_ids``), or it was skipped because it ran as another
+    model (``life._watch``: "The hour ran as X, not Y, so nothing it wrote was
+    kept.")."""
+    if record.get("discarded_ids"):
+        return True
+    reason = str(record.get("reason") or "")
+    return record.get("status") == "skipped" and reason.startswith("The hour ran as ") and "nothing it wrote was kept" in reason
 
 
 def _blocks(event: dict) -> list[dict]:
@@ -562,10 +588,13 @@ class Exporter:
         home, path = str(Path.home()), str(self.db)
         return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
-    def identity(self, model: str = "") -> dict:
-        """Who this is: the model that signs its memories, named as Mnemos names it."""
+    def identity(self, model: str = "", name: str = "") -> dict:
+        """Who this is: the name it was given, else the model that signs its
+        memories, named as Mnemos names it. ``agentName`` is the given name
+        alone: memories signed with it are the mind's own, as the model's are."""
         return {"agentId": self.scope.agent_id, "model": model, "unfiled": UNFILED in (self.scope.person_id, self.scope.project_scope),
-                "name": (display_name(model) if model else "") or self.scope.agent_id,
+                "agentName": name,
+                "name": name or (display_name(model) if model else "") or self.scope.agent_id,
                 "person": self.person or None, "personId": self.scope.person_id,
                 "project": self.scope.project_scope, "store": self._store_shown()}
 
@@ -668,6 +697,10 @@ class Exporter:
                 "untouched": r.get("live_store_untouched"),
                 "check": "rows" if "live_store_untouched" in r else (
                     "whole-file" if "live_store_unchanged" in r else None),
+                # whether the hour's guard set aside what it wrote, as its
+                # record says (it ran as another model than it was started
+                # as); never guessed from whose name the hour ran under
+                "guarded": guarded(r),
                 "discarded": r.get("discarded_ids") or [], "journal": journal, "notes": notes, "made": made,
                 **self._walked(r["id"], folder),
             })
@@ -834,7 +867,8 @@ class Exporter:
         conn = open_read_only(self.db)
         try:
             reading = _Reading(conn, self.scope)
-            who = self.identity(reading.model())
+            model = reading.model()
+            who = self.identity(model, reading.name(model))
             journal = reading.journal_rows()
             notes = reading.note_rows()
             asks = reading.questions()

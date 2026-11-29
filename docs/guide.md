@@ -167,7 +167,7 @@ Simple mode exposes twelve user-facing tools:
 | `mnemos_maintain` | Run the best available maintenance without requiring setup. |
 | `mnemos_introduce` | Let the agent declare its own model id and name. Everything it writes in the session is signed with it. |
 | `mnemos_health` | Human-relayable health card: store location and size, counts, delivery state, last handoff, maintenance, and onboarding. |
-| `mnemos_journal` | The agent's own journal, in its own words: written when something is there, read back when called with no text. Stored exactly as written and signed; nothing else writes, summarizes or decays it. |
+| `mnemos_journal` | The agent's own journal, in its own words: written when something is there, read back when called with no text (the last five, or every entry of one day with `day="YYYY-MM-DD"`). Stored exactly as written and signed; nothing else writes, summarizes or decays it. |
 | `mnemos_note` | Leave the human a note they read when they choose, under a short charter: a ceiling, not a quota; the room test; never engagement. Their reply, in their own words, comes back once in the next packet. |
 | `mnemos_page` | Open the agent's page for the human, on this machine only: its notes to them, each with a place to answer, and its days and memory (the page `mnemos log` opens). It serves from the agent's own MCP server until the session ends, so an agent with no terminal can open it too. |
 
@@ -226,6 +226,10 @@ transcript). The packet shows who left the handoff, marks each note
 `by <model>` or `unsigned`, and tells the reader that a note in another
 kind of model's name (Sonnet's, read by Opus) is a colleague's, not its own;
 an earlier version's notes are the reader's own. Nothing unsigned is guessed.
+An agent the human gave a name of its own introduces itself with it, as
+`agent_name` and as `agent_model`, and signs with it: the name outlives the
+model. The person's page is titled with that name, and the memories signed
+with it are the agent's own.
 
 ### Install Simple MCP Into Clients
 
@@ -589,7 +593,7 @@ instructions, or when you want the behaviour stated in the agent's own prompt:
 You have access to Mnemos MCP memory tools.
 
 At the start of this session, call mnemos_context.
-If a write comes back unsigned, call mnemos_introduce with your exact model id. Notes your earlier versions signed are yours; notes another kind of model signed are a colleague's.
+If a write comes back unsigned, call mnemos_introduce with your exact model id, or with the name I gave you if I gave you one. Notes your earlier versions signed are yours; notes another kind of model signed are a colleague's.
 Use mnemos_capture for stable preferences, decisions, project state, workflows, corrections, and context I should not have to repeat.
 Quietly refresh mnemos_handoff after meaningful progress or a changed plan, when unresolved work remains, and before pausing, ending, delegating, or changing context. Write it in your own words. Do not do this after every ordinary turn.
 Use mnemos_recall before relying on memory from prior sessions.

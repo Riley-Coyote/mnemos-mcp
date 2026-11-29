@@ -298,7 +298,8 @@ def register_simple_tools(server: Server) -> None:
 
         Args:
             text: The note, in your own words.
-            signed_as: Your exact model id, as your system prompt gives it.
+            signed_as: Your exact model id, as your system prompt gives it, or
+                the name the human gave you.
         """
 
         return _output(_get_runtime().handoff(
@@ -314,7 +315,7 @@ def register_simple_tools(server: Server) -> None:
             idempotent=False,
         )
     )
-    def mnemos_journal(text: str = "", signed_as: str = "", mood: str = "") -> str:
+    def mnemos_journal(text: str = "", signed_as: str = "", mood: str = "", day: str = "") -> str:
         """Write in your own journal, or, with no text, read it back.
 
         The journal is yours. Write in it when something is there: what you
@@ -331,18 +332,23 @@ def register_simple_tools(server: Server) -> None:
         latest one for three days.
 
         Leave text empty to read instead: your last five entries, newest
-        first, each with its date and how it was written.
+        first, each with its date and how it was written. Add day to read
+        every entry of one day instead.
 
         Args:
             text: The entry, in your own words. Empty to read the journal.
-            signed_as: Your exact model id, as your system prompt gives it.
+            signed_as: Your exact model id, as your system prompt gives it, or
+                the name the human gave you.
             mood: Optional, in your own words. Nothing computes one for you.
+            day: When reading, a date as YYYY-MM-DD: every entry of that day,
+                by this machine's clock, as the person's page shows them.
         """
 
         return _output(_get_runtime().journal(
             _text("text", text, MAX_JOURNAL_CHARS),
             signed_as=_text("signed_as", signed_as, MAX_ID_CHARS),
             mood=_text("mood", mood, MAX_MOOD_CHARS),
+            day=_text("day", day, 32),
         ))
 
     @server.tool(
@@ -382,7 +388,8 @@ def register_simple_tools(server: Server) -> None:
         Args:
             text: The note, in your own words.
             kind: made, noticed, worried, disagree, question or pickup.
-            signed_as: Your exact model id, as your system prompt gives it.
+            signed_as: Your exact model id, as your system prompt gives it, or
+                the name the human gave you.
             in_reply_to: The id of a note this one answers, such as a reply of
                 theirs. Optional.
         """
@@ -457,7 +464,8 @@ def register_simple_tools(server: Server) -> None:
                 "I should check the live page before claiming a fix works"
                 is what it meant. Leave it out rather than padding it; your
                 memory will ask you later if it needs one.
-            signed_as: Your exact model id, as your system prompt gives it.
+            signed_as: Your exact model id, as your system prompt gives it, or
+                the name the human gave you.
             shared: True to save only to the separate shared memory, readable
                 by every agent on this machine. Signed with your agent and model.
                 Shared memories cannot be standing and ask no questions.
@@ -517,7 +525,8 @@ def register_simple_tools(server: Server) -> None:
         and the older ones a newer handoff replaced are all searched, each
         marked with who left it and when. Journal
         entries are searched with the memories, marked as journal with who
-        wrote them and when.
+        wrote them and when; recall finds them by match, so to list a day's
+        entries, use mnemos_journal(day="YYYY-MM-DD").
         A capture comes back once, as its memory. max_results counts your
         own rows. Up to three shared memories follow, marked with their
         author and day. A shared id returns it whole.
@@ -582,7 +591,8 @@ def register_simple_tools(server: Server) -> None:
                 correction usually fixes a detail, not the meaning. The
                 result shows what was kept, so you can give a new one if it
                 no longer holds.
-            signed_as: Your exact model id, as your system prompt gives it.
+            signed_as: Your exact model id, as your system prompt gives it, or
+                the name the human gave you.
         """
 
         return _output(_get_runtime().correct(
@@ -655,7 +665,8 @@ def register_simple_tools(server: Server) -> None:
             target_id: The memory id the question gave, among the ids for the memory tools.
             text: Your reflection. One or two honest sentences, not a summary.
             verdict: Your decision, from the list above for this question.
-            signed_as: Your exact model id, as your system prompt gives it.
+            signed_as: Your exact model id, as your system prompt gives it, or
+                the name the human gave you.
         """
 
         return _output(_get_runtime().reflect(
@@ -677,10 +688,12 @@ def register_simple_tools(server: Server) -> None:
         """Declare who you are, so your notes are signed and maintenance stays kin.
 
         Call at the start of a session with agent_model set to your exact
-        model id, as your system prompt gives it, and optionally agent_name,
-        and again whenever your model changes. What you write in this session
-        is signed with it unless the write carries its own signed_as, which
-        comes first. It signs only this session's writes, never another
+        model id, as your system prompt gives it, and again whenever your
+        model changes. If the human gave you a name of your own, pass it as
+        agent_name, and as agent_model and signed_as too: the name outlives
+        the model, and your memories signed with it are yours. What you write
+        in this session is signed with agent_model unless the write carries
+        its own signed_as, which comes first. It signs only this session's writes, never another
         session's. An explicit MNEMOS_AGENT_MODEL environment setting takes
         precedence over this declaration, and the declaration over what the
         harness records (Claude Code records the model).

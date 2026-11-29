@@ -5113,7 +5113,12 @@ class MnemosRuntime:
                 "(for example claude-opus-5-5), exactly as your system prompt gives it."
             )
 
-        self._set_meta("agent_model", model)
+        # The page names the mind, and tells its own memories from a
+        # colleague's, by this. When the operator's MNEMOS_AGENT_MODEL signs
+        # every write, it is the operator's, not this declaration.
+        env_model = named_in_the_environment("MNEMOS_AGENT_MODEL").strip()
+        signs = clean_model_id(env_model) or model
+        self._set_meta("agent_model", signs)
         self._session_author = clean_model_id(model)
         name = " ".join(agent_name.split())
         self._session_name = name
@@ -5128,7 +5133,7 @@ class MnemosRuntime:
             )
         # An id Mnemos can't parse still names its giver, so two unknown models
         # never share a name.
-        giver = model_line(model) or model.strip().lower()
+        giver = model_line(signs) or signs.strip().lower()
         stored = self._get_meta("agent_name_model", "") or ""
         if name:
             self._set_meta("agent_name", name)
@@ -5163,7 +5168,6 @@ class MnemosRuntime:
             "Your memory is maintained by you — Mnemos never calls another "
             "model to do it.",
         ]
-        env_model = named_in_the_environment("MNEMOS_AGENT_MODEL").strip()
         if env_model:
             lines.append(
                 f"Note: MNEMOS_AGENT_MODEL={env_model} is set in the environment "
@@ -5428,7 +5432,7 @@ class MnemosRuntime:
 
     @_notice_when_older
     @_traced("journal")
-    def journal(self, text: str = "", signed_as: str = "", mood: str = "") -> str:
+    def journal(self, text: str = "", signed_as: str = "", mood: str = "", day: str = "") -> str:
         """Write in the agent's own journal, or, with no text, read it back.
 
         The journal is the agent's: this call is the only path that writes it,
@@ -5446,10 +5450,21 @@ class MnemosRuntime:
         under three days old.
 
         With no text it reads instead: the last ``JOURNAL_READ`` entries,
-        newest first, each with its date and how it was written. Reading never
-        creates a store.
+        newest first, each with its date and how it was written; with ``day``
+        (``YYYY-MM-DD``), every entry of that day instead, the day as this
+        machine's clock has it, which is how the person's page groups them.
+        Reading never creates a store.
         """
 
+        day = (day or "").strip()
+        if day:
+            try:
+                wanted = datetime.strptime(day, "%Y-%m-%d").date()
+            except ValueError:
+                return f"day must be a date written YYYY-MM-DD (for example 2026-11-23), not {day!r}."
+            if text.strip():
+                return "day is for reading: leave text empty to read that day's entries, or leave day out to write."
+            return self._read_journal(signed_as, on=wanted)
         if not text.strip():
             return self._read_journal(signed_as)
         self._ensure_init()
@@ -5477,24 +5492,31 @@ class MnemosRuntime:
             f"{self._signed_line(author)}"
         )
 
-    def _read_journal(self, signed_as: str = "", last: int = JOURNAL_READ) -> str:
+    def _read_journal(self, signed_as: str = "", last: int = JOURNAL_READ, on: Any = None) -> str:
         """The newest journal entries, newest first, each whole, with its date
-        and how it was written; never creates a store. Whose each is depends
-        on who reads (``signed_as`` says, as it does for a write): one a
-        colleague wrote, or no one can place, says so, and the line about a
-        colleague's words follows once."""
+        and how it was written; never creates a store. With ``on`` (a date),
+        every entry written that day by this machine's clock instead. Whose
+        each is depends on who reads (``signed_as`` says, as it does for a
+        write): one a colleague wrote, or no one can place, says so, and the
+        line about a colleague's words follows once."""
+        nothing = f"Your journal has no entries on {on.isoformat()}." if on else "Your journal is empty."
         if self._store is None and not self.db_path.exists():
-            return "Your journal is empty."
+            return nothing
         self._ensure_init()
         assert self._store is not None
-        entries = self._store.journal_entries(**self._scope_args(), limit=last)
+        if on is None:
+            entries = self._store.journal_entries(**self._scope_args(), limit=last)
+        else:
+            entries = [entry for entry in self._store.journal_entries(**self._scope_args())
+                       if _local_day(entry["created_at"]) == on]
         if not entries:
-            return "Your journal is empty."
+            return nothing
         self._traced_read(*(entry["id"] for entry in entries))
         reader, session = self.author_model(signed_as), harness_session()
+        count = f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'}"
         lines = [
-            f"Your journal, the last {len(entries)} "
-            f"{'entry' if len(entries) == 1 else 'entries'}, newest first:"
+            f"Your journal on {on.isoformat()} (this machine's day), {count}, newest first:" if on
+            else f"Your journal, the last {count}, newest first:"
         ]
         not_yours = False
         for entry in entries:
@@ -5502,7 +5524,8 @@ class MnemosRuntime:
             not_yours = not_yours or whose != "own"
             lines += [
                 "",
-                f"{entry['created_at'][:16].replace('T', ' ')} UTC, {entry['written']}: {label}",
+                f"{_local_time(entry['created_at']) if on else entry['created_at'][:16].replace('T', ' ') + ' UTC'}, "
+                f"{entry['written']}: {label}",
             ]
             if entry["mood"]:
                 lines.append(f"Mood: {entry['mood']}")
@@ -8799,6 +8822,29 @@ def utc_iso(value: Any) -> str | None:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(timezone.utc).isoformat()
+
+
+def _local(created_at: Any) -> datetime | None:
+    """A stored time (UTC, ISO 8601) by this machine's clock, or None."""
+    try:
+        moment = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone()
+
+
+def _local_day(created_at: Any) -> Any:
+    """The day a stored time falls on by this machine's clock, or None."""
+    moment = _local(created_at)
+    return moment.date() if moment else None
+
+
+def _local_time(created_at: Any) -> str:
+    """A stored time as ``2026-11-23 22:30 PST``, by this machine's clock."""
+    moment = _local(created_at)
+    return moment.strftime("%Y-%m-%d %H:%M %Z").strip() if moment else str(created_at)
 
 
 def journal_entry_view(row: Mapping[str, Any]) -> dict[str, Any]:

@@ -31,7 +31,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '\n'
                  'Args:\n'
                  '    text: The note, in your own words.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it.',
+                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
+                 '        the name the human gave you.',
   'parameters': {'properties': {'text': {'type': 'string'},
                                 'signed_as': {'default': '', 'type': 'string'}},
                  'required': ['text'],
@@ -53,15 +54,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'latest one for three days.\n'
                  '\n'
                  'Leave text empty to read instead: your last five entries, newest\n'
-                 'first, each with its date and how it was written.\n'
+                 'first, each with its date and how it was written. Add day to read\n'
+                 'every entry of one day instead.\n'
                  '\n'
                  'Args:\n'
                  '    text: The entry, in your own words. Empty to read the journal.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it.\n'
-                 '    mood: Optional, in your own words. Nothing computes one for you.',
+                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
+                 '        the name the human gave you.\n'
+                 '    mood: Optional, in your own words. Nothing computes one for you.\n'
+                 '    day: When reading, a date as YYYY-MM-DD: every entry of that day,\n'
+                 "        by this machine's clock, as the person's page shows them.",
   'parameters': {'properties': {'text': {'default': '', 'type': 'string'},
                                 'signed_as': {'default': '', 'type': 'string'},
-                                'mood': {'default': '', 'type': 'string'}},
+                                'mood': {'default': '', 'type': 'string'},
+                                'day': {'default': '', 'type': 'string'}},
                  'type': 'object'}},
  {'name': 'mnemos_note',
   'description': 'Leave the human a note, in your own words, for them to read when\n'
@@ -90,7 +96,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'Args:\n'
                  '    text: The note, in your own words.\n'
                  '    kind: made, noticed, worried, disagree, question or pickup.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it.\n'
+                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
+                 '        the name the human gave you.\n'
                  '    in_reply_to: The id of a note this one answers, such as a reply of\n'
                  '        theirs. Optional.',
   'parameters': {'properties': {'text': {'type': 'string'},
@@ -133,7 +140,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '        "I should check the live page before claiming a fix works"\n'
                  '        is what it meant. Leave it out rather than padding it; your\n'
                  '        memory will ask you later if it needs one.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it.\n'
+                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
+                 '        the name the human gave you.\n'
                  '    shared: True to save only to the separate shared memory, readable\n'
                  '        by every agent on this machine. Signed with your agent and model.\n'
                  '        Shared memories cannot be standing and ask no questions.\n'
@@ -177,7 +185,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'and the older ones a newer handoff replaced are all searched, each\n'
                  'marked with who left it and when. Journal\n'
                  'entries are searched with the memories, marked as journal with who\n'
-                 'wrote them and when.\n'
+                 "wrote them and when; recall finds them by match, so to list a day's\n"
+                 'entries, use mnemos_journal(day="YYYY-MM-DD").\n'
                  'A capture comes back once, as its memory. max_results counts your\n'
                  'own rows. Up to three shared memories follow, marked with their\n'
                  'author and day. A shared id returns it whole.\n'
@@ -224,7 +233,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '        correction usually fixes a detail, not the meaning. The\n'
                  '        result shows what was kept, so you can give a new one if it\n'
                  '        no longer holds.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it.',
+                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
+                 '        the name the human gave you.',
   'parameters': {'properties': {'correction': {'type': 'string'},
                                 'target_id': {'default': '', 'type': 'string'},
                                 'query': {'default': '', 'type': 'string'},
@@ -272,7 +282,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'tools.\n'
                  '    text: Your reflection. One or two honest sentences, not a summary.\n'
                  '    verdict: Your decision, from the list above for this question.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it.',
+                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
+                 '        the name the human gave you.',
   'parameters': {'properties': {'target_id': {'type': 'string'},
                                 'text': {'type': 'string'},
                                 'verdict': {'default': '', 'type': 'string'},
@@ -283,10 +294,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
   'description': 'Declare who you are, so your notes are signed and maintenance stays kin.\n'
                  '\n'
                  'Call at the start of a session with agent_model set to your exact\n'
-                 'model id, as your system prompt gives it, and optionally agent_name,\n'
-                 'and again whenever your model changes. What you write in this session\n'
-                 'is signed with it unless the write carries its own signed_as, which\n'
-                 "comes first. It signs only this session's writes, never another\n"
+                 'model id, as your system prompt gives it, and again whenever your\n'
+                 'model changes. If the human gave you a name of your own, pass it as\n'
+                 'agent_name, and as agent_model and signed_as too: the name outlives\n'
+                 'the model, and your memories signed with it are yours. What you write\n'
+                 'in this session is signed with agent_model unless the write carries\n'
+                 "its own signed_as, which comes first. It signs only this session's writes, never "
+                 'another\n'
                  "session's. An explicit MNEMOS_AGENT_MODEL environment setting takes\n"
                  'precedence over this declaration, and the declaration over what the\n'
                  'harness records (Claude Code records the model).',
