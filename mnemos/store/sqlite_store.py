@@ -4869,8 +4869,12 @@ class EngramStore:
         limit: int = 2,
         reader_model: str = "",
         max_surfacings: int | None = None,
+        names: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Unanswered reflections worth showing, oldest and least-shown first.
+
+        ``names`` is the store's given name (``authorship.declared_names``): a
+        question for a mind's line reaches it when it reads as its name.
 
         One shown ``MAX_SURFACINGS`` times unanswered is no longer shown: a
         session that let it pass three times has answered. ``max_surfacings``
@@ -4925,7 +4929,7 @@ class EngramStore:
         for row in rows:
             if len(items) >= limit:
                 break
-            if row["for_model"] and not addressed_to(row["for_model"], reader_model):
+            if row["for_model"] and not addressed_to(row["for_model"], reader_model, names):
                 continue
             item = dict(row)
             item["excerpt"] = " ".join((item.pop("live_content") or "").split())[:160]

@@ -47,7 +47,9 @@ finds them.
 The voice follows who is reading. The reader is this memory's resident when
 its model line wrote most of the signed notes here (``resident_model``), and
 then the store-wide things (beliefs, unsigned notes) are its own; an earlier
-version of its line is itself. Another kind of model is a guest: its own notes
+version of its line is itself. A mind its person named signs with its name,
+which is the line that gave it (``authorship.declared_names``), and a reader
+whose session introduced itself with the name is the mind too. Another kind of model is a guest: its own notes
 are still its own, the rest is labelled with who wrote
 it, and the opening says whose memory it is visiting. A reader the harness
 didn't name is told once, in the opening, that it is visiting unless it is
@@ -76,10 +78,13 @@ from .. import code_version
 from ..authorship import (
     clean_model_id,
     clean_session_id,
+    declared_names,
     display_name,
     from_same_session,
+    introduced_as,
     model_line,
     same_mind,
+    session_introduction_key,
 )
 from ..dream_journal import DREAM_JOURNAL_TAG
 from ..retrieval.reactive import ReactiveRetriever, RetrievalResult
@@ -282,9 +287,15 @@ def build_context_packet(
             standing_notes.setdefault(entry["graduated_to_engram_id"], []).append(entry["id"])
     place = place_words(workdir)
 
+    # A mind its person named signs with its name. The name is the line that
+    # gave it (``declared_names``), so the hook's reader, the harness's model
+    # id, wakes as the mind; and so does a reader whose session introduced
+    # itself with the name.
+    names, given = _declared(store, scope)
+    reader_model = _introduced_reader(store, reader_model, reader_session, names, given)
     resident = resident_model(store, scope)
     beliefs = [_serialize_belief(b) for b in _beliefs_for(
-        store.get_beliefs(agent_id, active_only=True), reader_model, resident,
+        store.get_beliefs(agent_id, active_only=True), reader_model, resident, names,
     )]
     beliefs = beliefs[:_BELIEFS_SHOWN]
 
@@ -293,17 +304,18 @@ def build_context_packet(
         try:
             questions = store.pending_reflections(
                 **scope, limit=PACKET_QUESTIONS, reader_model=reader_model or resident,
+                names=names,
             )
         except Exception:
             # A packet must never fail because of the reflection queue.
             questions = []
 
-    voice = reader_voice(reader_model, resident)
+    voice = reader_voice(reader_model, resident, names)
     owner = reader_model or resident
-    changing = [] if wake == "light" else _changing(store, scope, owner)
+    changing = [] if wake == "light" else _changing(store, scope, owner, names)
     returning = (
         [] if wake == "light" or voice != SELF
-        else _returning(store, scope, agent_id, owner)
+        else _returning(store, scope, agent_id, owner, names)
     )
 
     found: list[RetrievalResult] = []
@@ -332,7 +344,7 @@ def build_context_packet(
     # (``_placing_reader``).
     hour = (
         None if wake == "light" or voice not in (SELF, UNKNOWN)
-        else _latest_hour(store, scope, owner, woke)
+        else _latest_hour(store, scope, owner, woke, names)
     )
 
     packet: dict[str, Any] = {
@@ -341,6 +353,11 @@ def build_context_packet(
         "reader_session": reader_session,
         "resident": resident,
         "voice": voice,
+        # The mind's given name and the line that gave it, so every signature
+        # is placed by the same rule (``same_mind``); the name, as given, for
+        # the opening and headings that say whose memory this is.
+        "names": names,
+        "given_name": given if given and same_mind(given, resident, names) else "",
         "person_name": " ".join((person_name or "").split())[:80],
         "woke_at": woke.isoformat(),
         "wake": wake,
@@ -623,6 +640,7 @@ def words_only_empty_line(reason: str) -> str:
 
 def whose_handoff(
     note: dict[str, Any], reader_model: str = "", reader_session: str = "",
+    names: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """How a handoff is introduced to its reader, and whose it is.
 
@@ -638,8 +656,9 @@ def whose_handoff(
 
     This is the wording of the tools that list handoffs on request; the packet
     introduces the same decision in the reader's own voice (``when_left``).
+    ``names`` is the store's given name (``declared_names``).
     """
-    whose, name, age, session = _whose(note, reader_model, reader_session)
+    whose, name, age, session = _whose(note, reader_model, reader_session, names)
     where = {True: "from this session", False: "from another session"}.get(session)
     if whose == _COLLEAGUE:
         during = ", earlier in this session" if session is True else ""
@@ -656,6 +675,7 @@ def whose_handoff(
 
 def when_left(
     note: dict[str, Any], reader_model: str = "", reader_session: str = "",
+    names: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """How the packet introduces a handoff, and whose it is.
 
@@ -666,7 +686,7 @@ def when_left(
     opening line of the packet says once what a reader who isn't this
     memory's resident should make of it.
     """
-    whose, name, age, session = _whose(note, reader_model, reader_session)
+    whose, name, age, session = _whose(note, reader_model, reader_session, names)
     if whose == _OWN:
         where = {True: "this session", False: "in another session"}.get(session)
         return _joined(age, where), _OWN
@@ -679,6 +699,7 @@ def when_left(
 
 def _whose(
     note: dict[str, Any], reader_model: str, reader_session: str,
+    names: dict[str, str] | None = None,
 ) -> tuple[str, str, str, bool | None]:
     """Whose a handoff is (``own``, ``colleague`` or ``unplaced``), with its
     author's name, its age, and whether the reader's session left it."""
@@ -687,7 +708,7 @@ def _whose(
     session = from_same_session(reader_session, note.get("author_session"))
     age = _age_text(note.get("created_at"))
     name = display_name(author)
-    if author and reader and not same_mind(author, reader):
+    if author and reader and not same_mind(author, reader, names):
         return _COLLEAGUE, name, age, session
     if (author and (reader or session is True)) or (not author and session is True):
         return _OWN, name, age, session
@@ -711,17 +732,17 @@ def _joined(*parts: str | None) -> str:
 # ── Who is reading ──
 
 
-def _beliefs_for(beliefs, reader_model, resident) -> list:
+def _beliefs_for(beliefs, reader_model, resident, names=None) -> list:
     """The beliefs a reader wakes with as its own: those its line signed (any
     version) and the unsigned ones. A guest (another kind of model than the
     resident) wakes with only the ones its own line signed. Without a reader,
     the resident's line's and the unsigned ones."""
-    if clean_model_id(reader_model) and resident and not same_mind(reader_model, resident):
-        return [belief for belief in beliefs if same_mind(belief.author_model, reader_model)]
+    if clean_model_id(reader_model) and resident and not same_mind(reader_model, resident, names):
+        return [belief for belief in beliefs if same_mind(belief.author_model, reader_model, names)]
     owner = reader_model or resident
     return [belief for belief in beliefs
             if not clean_model_id(belief.author_model)
-            or same_mind(belief.author_model, owner)]
+            or same_mind(belief.author_model, owner, names)]
 
 
 def resident_model(store: "EngramStore", scope: dict[str, str]) -> str:
@@ -735,7 +756,13 @@ def resident_model(store: "EngramStore", scope: dict[str, str]) -> str:
     reading it as that line, any version of it, is waking as oneself. Another
     kind of model reading it is a guest. A store with nothing signed has no resident, and whoever reads it
     reads it as their own, as before signatures existed.
+
+    A mind its person named signs with the name, which counts with the line
+    that gave it (``declared_names``); the line is returned as its newest
+    model id when it has one, since a name says who, not which model runs
+    (the quiet hours run the resident).
     """
+    names, _ = _declared(store, scope)
     try:
         rows = store._get_conn().execute(
             """
@@ -749,28 +776,60 @@ def resident_model(store: "EngramStore", scope: dict[str, str]) -> str:
     except Exception:
         return ""
     counts: dict[str, int] = {}
-    newest: dict[str, tuple[str, str]] = {}
+    newest: dict[str, tuple[bool, str, str]] = {}
     for model, count, latest in rows:
         model = clean_model_id(model)
-        line = model_line(model)
+        line = model_line(model, names)
         if not line:
             continue
         counts[line] = counts.get(line, 0) + int(count)
-        if line not in newest or (latest or "") > newest[line][0]:
-            newest[line] = (latest or "", model)
+        candidate = (model.lower() not in names, latest or "", model)
+        if line not in newest or candidate[:2] > newest[line][:2]:
+            newest[line] = candidate
     ranked = sorted(counts.items(), key=lambda item: item[1], reverse=True)
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return ""
-    return newest[ranked[0][0]][1]
+    return newest[ranked[0][0]][2]
 
 
-def reader_voice(reader_model: str, resident: str) -> str:
+def _declared(store: "EngramStore", scope: dict[str, str]) -> tuple[dict[str, str], str]:
+    """The store's given name as ``same_mind`` reads it (``declared_names``),
+    and the name as given; ``{}`` and ``""`` when there is none or it can't
+    be read."""
+    prefix = f"simple:{scope['agent_id']}:{scope['person_id']}:{scope['project_scope']}"
+    try:
+        name = " ".join((store.get_meta(f"{prefix}:agent_name", "") or "").split())
+        names = declared_names(name, store.get_meta(f"{prefix}:agent_name_model", "") or "")
+    except Exception:
+        return {}, ""
+    return names, (clean_model_id(name) if names else "")
+
+
+def _introduced_reader(
+    store: "EngramStore", reader_model: str, reader_session: str,
+    names: dict[str, str], given: str,
+) -> str:
+    """The reader, as the mind's given name when its own session introduced
+    itself with that name and its model isn't already of the line that gave
+    it; else the reader as it came. Another line's reader with no such
+    introduction stays itself, a guest. Never fails."""
+    if not given or not reader_session or same_mind(reader_model, given, names):
+        return reader_model
+    try:
+        _, name = introduced_as(store.get_meta(session_introduction_key(reader_session)))
+    except Exception:
+        return reader_model
+    return given if name.lower() == given.lower() else reader_model
+
+
+def reader_voice(reader_model: str, resident: str, names: dict[str, str] | None = None) -> str:
     """``self`` when the reader is this memory's resident (or it has none),
     ``guest`` when it is another kind of model, ``unknown`` when the harness didn't
-    say which model is reading."""
+    say which model is reading. With ``names`` (``declared_names``), a resident
+    that is the mind's given name is the line that gave it."""
     if not clean_model_id(reader_model):
         return UNKNOWN
-    if not resident or same_mind(reader_model, resident):
+    if not resident or same_mind(reader_model, resident, names):
         return SELF
     return GUEST
 
@@ -926,7 +985,7 @@ def _opening_line(packet: dict[str, Any]) -> str:
     if voice == SELF:
         return f"{when} I'm {', '.join(context)}." if context else when
     line = f"{when}, {', '.join(context)}." if context else when
-    resident = display_name(packet.get("resident") or "")
+    resident = packet.get("given_name") or display_name(packet.get("resident") or "")
     if not resident:
         return line
     if voice == GUEST:
@@ -979,7 +1038,8 @@ def _format_left_off(
         return ""
     reader_model = _placing_reader(packet)
     reader_session = packet.get("reader_session") or ""
-    label, whose = when_left(handoff, reader_model, reader_session)
+    names = packet.get("names") or {}
+    label, whose = when_left(handoff, reader_model, reader_session, names)
     relations = {whose}
     heading = "### where i was" if whose == _OWN else "### where things were left"
     text = handoff["content"]
@@ -996,7 +1056,7 @@ def _format_left_off(
     if others:
         lines.extend(["", "also from the last three days:"])
         for entry in others:
-            label, whose = when_left(entry, reader_model, reader_session)
+            label, whose = when_left(entry, reader_model, reader_session, names)
             relations.add(whose)
             who = f"me, {label}" if whose == _OWN else label
             lines.append(f"- {who}: {_cut(entry, min(chars, _OTHER_HANDOFF_CHARS), tools)}")
@@ -1040,6 +1100,7 @@ def _journal_placed(
         },
         _placing_reader(packet),
         packet.get("reader_session") or "",
+        packet.get("names") or {},
     )
 
 
@@ -1143,7 +1204,7 @@ def _reply_lines(
                 _first_line(item.get("reply_to_text") or ""), _REPLIED_NOTE_CHARS,
             )
             about = f' "{title}"' if title else ""
-            owner = _whose_note(item.get("reply_to_model"), reader)
+            owner = _whose_note(item.get("reply_to_model"), reader, packet.get("names"))
             lines.append(f"- {person} replied to {owner} note{about}: {words}")
             tools["replies"].append(item["id"])
         else:
@@ -1173,12 +1234,13 @@ def _waiting_lines(
     age = _age_text(newest.get("created_at"))
     if len(waiting) == 1:
         line = (
-            f"- {person} hasn't yet read {_whose_note(newest.get('model_id'), reader)} note from {age}. "
+            f"- {person} hasn't yet read {_whose_note(newest.get('model_id'), reader, packet.get('names'))} note from {age}. "
             "If it fits, I can mention it once; my page shows it, with a place to answer."
         )
         begins = "It begins"
     else:
-        mine = all(_whose_note(note.get("model_id"), reader) == "my" for note in waiting)
+        mine = all(_whose_note(note.get("model_id"), reader, packet.get("names")) == "my"
+                   for note in waiting)
         line = (
             f"- {person} hasn't yet read {len(waiting)} {'of my notes' if mine else 'notes'}, "
             f"the latest from {age}. If it fits, I can mention them once; my page shows them, "
@@ -1192,11 +1254,11 @@ def _waiting_lines(
     return [line]
 
 
-def _whose_note(note_model: object, reader_model: str) -> str:
+def _whose_note(note_model: object, reader_model: str, names: dict[str, str] | None = None) -> str:
     """"my", "Fable 5's" or "a": whose note a reply answers, to this reader."""
     author, reader = clean_model_id(note_model), clean_model_id(reader_model)
     if author and reader:
-        return "my" if same_mind(author, reader) else f"{display_name(author)}'s"
+        return "my" if same_mind(author, reader, names) else f"{display_name(author)}'s"
     return "a"
 
 
@@ -1288,7 +1350,7 @@ def _format_beliefs(
     firm = [belief for belief in beliefs if float(belief["confidence"]) >= _FIRM]
     forming = [belief for belief in beliefs if float(belief["confidence"]) < _FIRM]
     voice = packet.get("voice")
-    resident = display_name(packet.get("resident") or "")
+    resident = packet.get("given_name") or display_name(packet.get("resident") or "")
     if voice in (SELF, GUEST):
         headings = ("what i've come to see", "what i'm starting to see")
     elif resident:
@@ -1829,6 +1891,7 @@ def first_restart(
 
 def _changing(
     store: "EngramStore", scope: dict[str, str], owner: str,
+    names: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """What has been changing in the reader: the newest ``CHANGING_SHOWN`` impact
     lines its own line wrote (``owner`` is the reader, else the resident), newest
@@ -1848,7 +1911,7 @@ def _changing(
         )
         newest = []
         for row in rows:
-            if same_mind(row["author_model"], owner):
+            if same_mind(row["author_model"], owner, names):
                 newest.append(row)
                 if len(newest) == CHANGING_SHOWN:
                     break
@@ -1866,6 +1929,7 @@ def _changing(
 
 def _returning(
     store: "EngramStore", scope: dict[str, str], agent_id: str, owner: str,
+    names: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """What the reader keeps coming back to: the ideas the noticer found (meta
     ``ideas_returning``), until one is held. An idea is held once half or more
@@ -1881,7 +1945,7 @@ def _returning(
         ) or "")
         held: set[str] = set()
         for belief in store.get_beliefs(agent_id, active_only=True):
-            if same_mind(belief.author_model, owner):
+            if same_mind(belief.author_model, owner, names):
                 held.update(belief.supporting_engram_ids or [])
         asking = _open_evidence(store, scope)
         kept = []
@@ -1922,6 +1986,7 @@ def _open_evidence(store: "EngramStore", scope: dict[str, str]) -> list[set[str]
 
 def _latest_hour(
     store: "EngramStore", scope: dict[str, str], owner: str, woke: datetime,
+    names: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """The reader's newest quiet hour since the last packet was delivered: a
     done hour on the live store, run by the reader's line, that ended after the
@@ -1957,7 +2022,7 @@ def _latest_hour(
             # wake has no hour of its own to report for it.
             if record.get("handoff"):
                 continue
-            if not same_mind(record.get("model"), owner):
+            if not same_mind(record.get("model"), owner, names):
                 continue
             ended = _moment(record.get("ended_at"))
             if ended is None:

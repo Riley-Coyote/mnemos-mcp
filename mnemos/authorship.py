@@ -98,7 +98,7 @@ def display_name(model: str) -> str:
     return model
 
 
-def model_line(model: object) -> str:
+def model_line(model: object, names: Mapping[str, str] | None = None) -> str:
     """The line a model belongs to, which is one mind across its versions:
     ``claude-opus-5-5``, ``claude-opus-5-5[1m]`` and ``claude-opus-6`` are all
     ``opus``; ``gpt-5`` and ``gpt-5.1`` are both ``gpt``. ``""`` when there is
@@ -109,12 +109,16 @@ def model_line(model: object) -> str:
     (``_family``): ``deepseek-v4.1-flash`` and
     ``ollama-cloud/deepseek-v4.1-flash-subscription`` are both
     ``deepseek-flash``, and ``gpt-5-mini`` (``gpt-mini``) is not ``gpt-5``.
-    A name a person gave a mind (``Rowan``) is its own line. The page reads
-    lines by the same rule (``modelLine`` in ``companion/page/shared/words.js``)."""
+    A name a person gave a mind (``Rowan``) is its own line, unless
+    ``names`` (``declared_names``) says which line gave it: then it is that
+    line's. The page reads lines by the same rule (``modelLine`` in
+    ``companion/page/shared/words.js``)."""
 
     model = clean_model_id(model)
     if not model:
         return ""
+    if names and model.lower() in names:
+        return names[model.lower()]
     base = _base_id(model).lower()
     match = (re.fullmatch(r"claude-([a-z]+)-\d+(?:-\d{1,2})?", base)
              or re.fullmatch(r"claude-\d+(?:-\d{1,2})?-([a-z]+)", base))
@@ -163,25 +167,43 @@ def _family(base: str) -> str:
     return "-".join(kept) or base
 
 
-def same_mind(a: object, b: object) -> bool:
-    """Whether two model ids are one mind: the same line, whatever the version."""
+def same_mind(a: object, b: object, names: Mapping[str, str] | None = None) -> bool:
+    """Whether two model ids are one mind: the same line, whatever the version.
+    With ``names`` (``declared_names``), a mind's given name is the line that
+    gave it."""
 
-    a, b = model_line(a), model_line(b)
+    a, b = model_line(a, names), model_line(b, names)
     return bool(a) and a == b
 
 
-def addressed_to(line: object, model: object) -> bool:
+def declared_names(name: object, giver: object) -> dict[str, str]:
+    """A store's given name as ``model_line`` reads it: ``{"rowan": "opus"}``
+    when a mind of the ``opus`` line introduced itself as Rowan (meta
+    ``agent_name`` and ``agent_name_model``), else ``{}``. The giver is read
+    as a line again, so one kept before every maker's versions were one mind
+    (``gpt-5``) reads as it does now (``gpt``). A store introduced by older
+    instructions, which passed the name as the model too, gives
+    ``{"rowan": "rowan"}``, which changes nothing until the mind introduces
+    itself again with its model id."""
+
+    name = clean_model_id(name)
+    line = model_line(giver)
+    return {name.lower(): line} if name and line else {}
+
+
+def addressed_to(line: object, model: object, names: Mapping[str, str] | None = None) -> bool:
     """Whether a question kept for ``line`` (its ``for_model``) is for
     ``model``: the line is the model's. One kept before every maker's versions
     were one mind is read as a line again (``gpt-5`` is ``gpt`` now). A Claude
-    id kept whole, as 6f0654c kept one, still names no line, as it never did."""
+    id kept whole, as 6f0654c kept one, still names no line, as it never did.
+    With ``names``, a question kept for a mind's given name is its line's."""
 
-    mine = model_line(model)
+    mine = model_line(model, names)
     if not mine or not isinstance(line, str) or not line:
         return False
     if line == mine:
         return True
-    return not line.startswith("claude") and model_line(line) == mine
+    return not line.startswith("claude") and model_line(line, names) == mine
 
 
 def line_name(line: str) -> str:
