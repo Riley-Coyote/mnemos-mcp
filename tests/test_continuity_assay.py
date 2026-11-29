@@ -160,7 +160,8 @@ class TestContinuityCrossesAProcessBoundary:
             line.split(":", 1) for line in doctor.stdout.splitlines()
             if line.split(":", 1)[0] in {"Agent", "Person", "Project", "Database"}
         )
-        resolved = {key: value.strip() for key, value in resolved.items()}
+        # Doctor says when the agent id is only the default, after the id.
+        resolved = {key: value.strip().split(" (the default", 1)[0] for key, value in resolved.items()}
         conn = sqlite3.connect(f"file:{resolved['Database']}?mode=ro", uri=True)
         try:
             [(found,)] = conn.execute(

@@ -3474,6 +3474,20 @@ def _journal_runtime(args: argparse.Namespace, *, read_only: bool):
     )
 
 
+def _nothing_read(said: str, runtime) -> str:
+    """What `mnemos journal` and `mnemos notes` say when they found nothing,
+    with whose memory they read and where: an empty answer from another
+    agent's store, or from one that isn't there, read exactly like an empty
+    journal (``journal_entries`` returns nothing for a file that's absent)."""
+    agent, db = runtime.scope.agent_id, runtime.db_path
+    if not Path(db).expanduser().exists():
+        return (
+            f"{said}: there's no memory at {db} for the agent {agent}. If the agent "
+            "keeps its memory elsewhere, name it with --agent-id or --db-path."
+        )
+    return f"{said} (the agent {agent}, in {db})."
+
+
 def _utc_minute(created_at: str) -> str:
     """``2026-10-02T04:12:33+00:00`` as ``2026-10-02 04:12 UTC``."""
     return f"{(created_at or '')[:16].replace('T', ' ')} UTC"
@@ -3496,7 +3510,7 @@ def _cmd_journal(args: argparse.Namespace) -> int:
         print(json.dumps(entries, indent=2, ensure_ascii=False))
         return 0
     if not entries:
-        print("The journal is empty.")
+        print(_nothing_read("The journal is empty", runtime))
         return 0
     for index, entry in enumerate(entries):
         if index:
@@ -3531,7 +3545,7 @@ def _cmd_notes(args: argparse.Namespace) -> int:
         print(json.dumps(notes, indent=2, ensure_ascii=False))
         return 0
     if not notes:
-        print("No unread notes." if args.unread else "No notes yet.")
+        print(_nothing_read("No unread notes" if args.unread else "No notes yet", runtime))
         return 0
     for index, note in enumerate(notes):
         if index:
@@ -4579,10 +4593,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     try:
         print("Mnemos Doctor")
         print("-" * 40)
-        print(f"Agent:       {runtime.scope.agent_id}")
-        print(f"Person:      {runtime.scope.person_id}")
-        print(f"Project:     {runtime.scope.project_scope}")
-        print(f"Database:    {runtime.db_path}")
+        _print_scope_status(runtime, getattr(args, "agent_id", None))
         print(f"MCP SDK:      {'yes' if _mcp_available() else 'no'}")
 
         # A diagnostic must not create the thing it inspects: on a fresh or
@@ -4742,6 +4753,52 @@ def _print_meaning_status() -> None:
     print(f"Meaning:      {lines[0]}")
     for line in lines[1:]:
         print(f"              {line}")
+
+
+def _print_scope_status(runtime, agent_id: str | None) -> None:
+    """Doctor's first lines: whose memory, and where, and whether the agent id
+    is only the default and the config was read at all. An agent id nobody set
+    reads exactly like one somebody chose, and a config that can't be read
+    used to be dropped without a word, with everything in it ignored."""
+    from .simple_scope import agent_id_source, config_path, config_problem
+
+    try:
+        source = agent_id_source(agent_id)
+    except Exception:
+        source = ""
+    agent = runtime.scope.agent_id
+    if source == "default":
+        agent += " (the default: no agent id was set with --agent-id, MNEMOS_AGENT_ID or the config)"
+    print(f"Agent:       {agent}")
+    if source == "default":
+        others = _other_memories(runtime.db_path)
+        if others:
+            print(f"             other memories here: {', '.join(others)} (look at one with --agent-id)")
+    print(f"Person:      {runtime.scope.person_id}")
+    print(f"Project:     {runtime.scope.project_scope}")
+    print(f"Database:    {runtime.db_path}")
+    try:
+        problem = config_problem()
+    except Exception:
+        problem = ""
+    if problem:
+        print(f"Config:      can't be read: {config_path()} ({problem})")
+        print("  ATTENTION:  Mnemos is using its defaults, so nothing in its config applies "
+              "(the agent id, the store, every setting). Fix the file or move it aside.")
+
+
+def _other_memories(db_path) -> list[str]:
+    """The agents with a store of their own in ~/.mnemos besides ``db_path``'s,
+    by name; never the shared memory. Only names are read."""
+    try:
+        here = Path(db_path).expanduser().resolve()
+        folder = Path.home() / ".mnemos"
+        return sorted(
+            path.stem for path in folder.glob("*.db")
+            if path.resolve() != here and path.stem not in ("shared-memory", "shared")
+        )[:8]
+    except OSError:
+        return []
 
 
 def _print_meaning_availability() -> None:
