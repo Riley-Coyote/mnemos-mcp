@@ -623,7 +623,7 @@ def test_the_instructions_fit_whole():
     # 1,890 and 2,046 since what leaves the machine names the quiet hours
     # (WP-M15a), in one character fewer than the line it replaced; 1,888 and
     # 2,044 since an agent the human named signs with its name.
-    assert (len(SERVER_INSTRUCTIONS), len(ADVANCED_INSTRUCTIONS)) == (1888, 2044)
+    assert (len(SERVER_INSTRUCTIONS), len(ADVANCED_INSTRUCTIONS)) == (1890, 2046)
     assert ADVANCED_INSTRUCTIONS[:2048] == ADVANCED_INSTRUCTIONS
     assert "Your earlier versions are you" in ADVANCED_INSTRUCTIONS[:2048]
     assert ADVANCED_INSTRUCTIONS.endswith("administer memory.")

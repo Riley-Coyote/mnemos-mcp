@@ -4955,11 +4955,14 @@ class MnemosRuntime:
 
         Resolved on every write, because the human can switch models in the
         middle of a session: the model the agent signed the write as, the
-        operator's MNEMOS_AGENT_MODEL, the model this session last introduced
-        itself as, then the harness transcript. Never a guess.
+        operator's MNEMOS_AGENT_MODEL, the name this session last introduced
+        itself with, else the model it introduced itself as, then the harness
+        transcript. Never a guess. The name comes before the model because it
+        outlives it; a write that forgets ``signed_as`` is still the mind's.
         """
 
-        return resolve_author_model(self._session_introduction(), signed_as=signed_as)
+        model, name = self.session_identity()
+        return resolve_author_model(clean_model_id(name) or model, signed_as=signed_as)
 
     def _workdir(self) -> str:
         """The folder this session works in: the one its host named, else this
@@ -5123,7 +5126,10 @@ class MnemosRuntime:
         """Record the agent's self-declared model so maintenance stays kin.
 
         The declaration also signs what this session writes, when a write
-        doesn't carry its own ``signed_as``. It is this session's alone: kept
+        doesn't carry its own ``signed_as``: with the name, when one is given,
+        else the model (``author_model``). The model is kept either way, in
+        the session's record and the store's ``agent_model``, since the name
+        doesn't say which model runs. It is this session's alone: kept
         under the harness session's id when there is one (and in this process
         either way), never as a signature for other sessions.
         """

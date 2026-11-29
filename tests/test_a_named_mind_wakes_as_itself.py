@@ -15,7 +15,13 @@ import re
 
 import pytest
 
-from mnemos.authorship import declared_names, same_mind, session_introduction_key, session_introduction_record
+from mnemos.authorship import (
+    declared_names,
+    introduced_as,
+    same_mind,
+    session_introduction_key,
+    session_introduction_record,
+)
 from mnemos.core.belief import Belief
 from mnemos.interface.context_packet import build_context_packet, reader_voice, resident_model
 from mnemos.simple_runtime import MnemosRuntime
@@ -146,3 +152,98 @@ def test_a_question_kept_for_rowan_is_rowans_line_to_answer(runtime):
         "This question is for Rowan, not you. Nothing was changed.")
     assert runtime.reflect(target, "Frost comes early here.", verdict="hold", signed_as=OPUS).startswith(
         "Belief recorded")
+
+
+# ── Name and model, both kept ──
+
+
+def test_a_named_mind_keeps_its_model_and_signs_with_its_name(runtime, monkeypatch):
+    """Introduced with its model id and its name, the session signs a write
+    that forgets signed_as with the name, and keeps the model: in the store's
+    agent_model, the line that gave the name, and the session's own record
+    (which the quiet hours read for the engine)."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    answer = runtime.introduce(OPUS, agent_name="Rowan")
+    assert "Notes you write in this session are signed Rowan." in answer
+    assert runtime.author_model() == "Rowan"
+    assert runtime.author_model("claude-opus-6") == "claude-opus-6"     # signed_as first
+    runtime.capture("The beans need netting.")
+    [note] = [n for n in runtime._store.search_hypomnema("beans", **SCOPE)]
+    assert note["author_model"] == "Rowan"
+    assert runtime._get_meta("agent_model") == OPUS
+    assert runtime._get_meta("agent_name_model") == "opus"
+    assert introduced_as(runtime._store.get_meta(session_introduction_key(SESSION))) == (OPUS, "Rowan")
+
+
+def test_the_operators_model_still_signs_first(runtime, monkeypatch):
+    monkeypatch.setenv("MNEMOS_AGENT_MODEL", "gpt-5.1")
+    runtime.introduce(OPUS, agent_name="Rowan")
+    assert runtime.author_model() == "gpt-5.1"
+    assert runtime._get_meta("agent_model") == "gpt-5.1"
+
+
+def test_an_introduction_without_a_name_signs_with_the_model(runtime):
+    runtime.introduce(OPUS, agent_name="Rowan")
+    runtime.introduce(OPUS)
+    assert runtime.author_model() == OPUS
+    assert runtime._get_meta("agent_name") == "Rowan"   # the line keeps its name
+
+
+def test_the_next_session_of_a_named_mind_wakes_as_itself_and_its_page_agrees(runtime, tmp_path):
+    """One session introduces itself as the instructions say and writes
+    without signed_as; the next is read by the hook as the model id. It wakes
+    as Rowan, and its page calls it Rowan and counts both the name's and the
+    model's memories as its own."""
+    runtime.introduce(OPUS, agent_name="Rowan")
+    runtime.capture("Sam waters at dawn.", signed_as=OPUS)       # before it signed with its name
+    runtime.capture("The beans need netting.")
+    runtime.handoff("Where I stopped: the bean netting. Next: the tomatoes.")
+    packet = _packet(runtime, reader_model=OPUS_6)
+    assert packet["voice"] == "self" and "### where i was" in packet["prompt"]
+
+    from mnemos.companion.export import Exporter
+
+    life, memories = Exporter.for_scope(db_path=str(runtime.db_path), **SCOPE).export()
+    who = life["identity"]
+    assert (who["name"], who["agentName"], who["model"]) == ("Rowan", "Rowan", OPUS)
+    signed = {m["model"] for m in memories["memories"]}
+    assert signed == {OPUS, "Rowan"}
+    page = _page_signatures(who, sorted(signed))
+    assert page == ["signed Rowan", "signed Rowan"]
+
+
+def _page_signatures(who, models):
+    import base64
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    words = Path(__file__).resolve().parents[1] / "mnemos/companion/page/shared/words.js"
+    program = (
+        "globalThis.location = { search: '' };\n"
+        "const w = await import('data:text/javascript;base64,"
+        + base64.b64encode(words.read_bytes()).decode() + "');\n"
+        f"const who = {json.dumps(who)};\n"
+        f"console.log(JSON.stringify({json.dumps(models)}.map((m) => w.signedBy({{model: m}}, who))));"
+    )
+    done = subprocess.run([node, "--input-type=module", "-e", program], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr[-1000:]
+    return json.loads(done.stdout)
+
+
+def test_the_instructions_keep_the_model_and_sign_with_the_name():
+    from mnemos.integrations.hermes.tools import TOOL_SCHEMAS
+    from mnemos.mcp_server import ADVANCED_INSTRUCTIONS
+    from mnemos.simple_tools import SERVER_INSTRUCTIONS
+
+    assert "signed_as: a name the human gave you, else your exact model id" in SERVER_INSTRUCTIONS
+    assert len(ADVANCED_INSTRUCTIONS) <= 2048
+    [introduce] = [tool for tool in TOOL_SCHEMAS if tool["name"] == "mnemos_introduce"]
+    words = " ".join(introduce["description"].split())
+    assert "also pass it as agent_name, and sign your writes with it (signed_as)" in words
+    assert "agent_model stays your model id either way" in words
+    assert "as agent_model and signed_as too" not in words

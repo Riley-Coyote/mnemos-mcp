@@ -31,8 +31,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '\n'
                  'Args:\n'
                  '    text: The note, in your own words.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
-                 '        the name the human gave you.',
+                 '    signed_as: The name the human gave you, if they gave you one, else\n'
+                 '        your exact model id, as your system prompt gives it.',
   'parameters': {'properties': {'text': {'type': 'string'},
                                 'signed_as': {'default': '', 'type': 'string'}},
                  'required': ['text'],
@@ -59,8 +59,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '\n'
                  'Args:\n'
                  '    text: The entry, in your own words. Empty to read the journal.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
-                 '        the name the human gave you.\n'
+                 '    signed_as: The name the human gave you, if they gave you one, else\n'
+                 '        your exact model id, as your system prompt gives it.\n'
                  '    mood: Optional, in your own words. Nothing computes one for you.\n'
                  '    day: When reading, a date as YYYY-MM-DD: every entry of that day,\n'
                  "        by this machine's clock, as the person's page shows them.",
@@ -96,8 +96,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'Args:\n'
                  '    text: The note, in your own words.\n'
                  '    kind: made, noticed, worried, disagree, question or pickup.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
-                 '        the name the human gave you.\n'
+                 '    signed_as: The name the human gave you, if they gave you one, else\n'
+                 '        your exact model id, as your system prompt gives it.\n'
                  '    in_reply_to: The id of a note this one answers, such as a reply of\n'
                  '        theirs. Optional.',
   'parameters': {'properties': {'text': {'type': 'string'},
@@ -140,8 +140,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '        "I should check the live page before claiming a fix works"\n'
                  '        is what it meant. Leave it out rather than padding it; your\n'
                  '        memory will ask you later if it needs one.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
-                 '        the name the human gave you.\n'
+                 '    signed_as: The name the human gave you, if they gave you one, else\n'
+                 '        your exact model id, as your system prompt gives it.\n'
                  '    shared: True to save only to the separate shared memory, readable\n'
                  '        by every agent on this machine. Signed with your agent and model.\n'
                  '        Shared memories cannot be standing and ask no questions.\n'
@@ -233,8 +233,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '        correction usually fixes a detail, not the meaning. The\n'
                  '        result shows what was kept, so you can give a new one if it\n'
                  '        no longer holds.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
-                 '        the name the human gave you.',
+                 '    signed_as: The name the human gave you, if they gave you one, else\n'
+                 '        your exact model id, as your system prompt gives it.',
   'parameters': {'properties': {'correction': {'type': 'string'},
                                 'target_id': {'default': '', 'type': 'string'},
                                 'query': {'default': '', 'type': 'string'},
@@ -282,8 +282,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'tools.\n'
                  '    text: Your reflection. One or two honest sentences, not a summary.\n'
                  '    verdict: Your decision, from the list above for this question.\n'
-                 '    signed_as: Your exact model id, as your system prompt gives it, or\n'
-                 '        the name the human gave you.',
+                 '    signed_as: The name the human gave you, if they gave you one, else\n'
+                 '        your exact model id, as your system prompt gives it.',
   'parameters': {'properties': {'target_id': {'type': 'string'},
                                 'text': {'type': 'string'},
                                 'verdict': {'default': '', 'type': 'string'},
@@ -295,13 +295,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  '\n'
                  'Call at the start of a session with agent_model set to your exact\n'
                  'model id, as your system prompt gives it, and again whenever your\n'
-                 'model changes. If the human gave you a name of your own, pass it as\n'
-                 'agent_name, and as agent_model and signed_as too: the name outlives\n'
-                 'the model, and your memories signed with it are yours. What you write\n'
-                 'in this session is signed with agent_model unless the write carries\n'
-                 "its own signed_as, which comes first. It signs only this session's writes, never "
-                 'another\n'
-                 "session's. An explicit MNEMOS_AGENT_MODEL environment setting takes\n"
+                 'model changes. If the human gave you a name of your own, also pass it\n'
+                 'as agent_name, and sign your writes with it (signed_as): the name\n'
+                 'outlives the model, and your memories signed with it are yours.\n'
+                 'agent_model stays your model id either way. What you write in this\n'
+                 'session is signed with that name, else agent_model, unless the write\n'
+                 'carries its own signed_as, which comes first. It signs only this\n'
+                 "session's writes, never another session's. An explicit MNEMOS_AGENT_MODEL "
+                 'environment setting takes\n'
                  'precedence over this declaration, and the declaration over what the\n'
                  'harness records (Claude Code records the model).',
   'parameters': {'properties': {'agent_model': {'type': 'string'},
