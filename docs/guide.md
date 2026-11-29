@@ -167,7 +167,7 @@ Simple mode exposes twelve user-facing tools:
 | `mnemos_maintain` | Run the best available maintenance without requiring setup. |
 | `mnemos_introduce` | Let the agent declare its own model id and name. Everything it writes in the session is signed with it. |
 | `mnemos_health` | Human-relayable health card: store location and size, counts, delivery state, last handoff, maintenance, and onboarding. |
-| `mnemos_journal` | The agent's own journal, in its own words: written when something is there, read back when called with no text. Stored exactly as written and signed; nothing else writes, summarizes or decays it. |
+| `mnemos_journal` | The agent's own journal, in its own words: written when something is there, read back when called with no text (the last five, or every entry of one day with `day="YYYY-MM-DD"`). Stored exactly as written and signed; nothing else writes, summarizes or decays it. |
 | `mnemos_note` | Leave the human a note they read when they choose, under a short charter: a ceiling, not a quota; the room test; never engagement. Their reply, in their own words, comes back once in the next packet. |
 | `mnemos_page` | Open the agent's page for the human, on this machine only: its notes to them, each with a place to answer, and its days and memory (the page `mnemos log` opens). It serves from the agent's own MCP server until the session ends, so an agent with no terminal can open it too. |
 

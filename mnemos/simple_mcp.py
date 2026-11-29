@@ -315,7 +315,7 @@ def register_simple_tools(server: Server) -> None:
             idempotent=False,
         )
     )
-    def mnemos_journal(text: str = "", signed_as: str = "", mood: str = "") -> str:
+    def mnemos_journal(text: str = "", signed_as: str = "", mood: str = "", day: str = "") -> str:
         """Write in your own journal, or, with no text, read it back.
 
         The journal is yours. Write in it when something is there: what you
@@ -332,19 +332,23 @@ def register_simple_tools(server: Server) -> None:
         latest one for three days.
 
         Leave text empty to read instead: your last five entries, newest
-        first, each with its date and how it was written.
+        first, each with its date and how it was written. Add day to read
+        every entry of one day instead.
 
         Args:
             text: The entry, in your own words. Empty to read the journal.
             signed_as: Your exact model id, as your system prompt gives it, or
                 the name the human gave you.
             mood: Optional, in your own words. Nothing computes one for you.
+            day: When reading, a date as YYYY-MM-DD: every entry of that day,
+                by this machine's clock, as the person's page shows them.
         """
 
         return _output(_get_runtime().journal(
             _text("text", text, MAX_JOURNAL_CHARS),
             signed_as=_text("signed_as", signed_as, MAX_ID_CHARS),
             mood=_text("mood", mood, MAX_MOOD_CHARS),
+            day=_text("day", day, 32),
         ))
 
     @server.tool(
@@ -521,7 +525,8 @@ def register_simple_tools(server: Server) -> None:
         and the older ones a newer handoff replaced are all searched, each
         marked with who left it and when. Journal
         entries are searched with the memories, marked as journal with who
-        wrote them and when.
+        wrote them and when; recall finds them by match, so to list a day's
+        entries, use mnemos_journal(day="YYYY-MM-DD").
         A capture comes back once, as its memory. max_results counts your
         own rows. Up to three shared memories follow, marked with their
         author and day. A shared id returns it whole.

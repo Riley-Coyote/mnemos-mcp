@@ -54,16 +54,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'latest one for three days.\n'
                  '\n'
                  'Leave text empty to read instead: your last five entries, newest\n'
-                 'first, each with its date and how it was written.\n'
+                 'first, each with its date and how it was written. Add day to read\n'
+                 'every entry of one day instead.\n'
                  '\n'
                  'Args:\n'
                  '    text: The entry, in your own words. Empty to read the journal.\n'
                  '    signed_as: Your exact model id, as your system prompt gives it, or\n'
                  '        the name the human gave you.\n'
-                 '    mood: Optional, in your own words. Nothing computes one for you.',
+                 '    mood: Optional, in your own words. Nothing computes one for you.\n'
+                 '    day: When reading, a date as YYYY-MM-DD: every entry of that day,\n'
+                 "        by this machine's clock, as the person's page shows them.",
   'parameters': {'properties': {'text': {'default': '', 'type': 'string'},
                                 'signed_as': {'default': '', 'type': 'string'},
-                                'mood': {'default': '', 'type': 'string'}},
+                                'mood': {'default': '', 'type': 'string'},
+                                'day': {'default': '', 'type': 'string'}},
                  'type': 'object'}},
  {'name': 'mnemos_note',
   'description': 'Leave the human a note, in your own words, for them to read when\n'
@@ -181,7 +185,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [{'name': 'mnemos_handoff',
                  'and the older ones a newer handoff replaced are all searched, each\n'
                  'marked with who left it and when. Journal\n'
                  'entries are searched with the memories, marked as journal with who\n'
-                 'wrote them and when.\n'
+                 "wrote them and when; recall finds them by match, so to list a day's\n"
+                 'entries, use mnemos_journal(day="YYYY-MM-DD").\n'
                  'A capture comes back once, as its memory. max_results counts your\n'
                  'own rows. Up to three shared memories follow, marked with their\n'
                  'author and day. A shared id returns it whole.\n'
