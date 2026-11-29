@@ -231,7 +231,10 @@ class _Reading:
         giver = self.meta("agent_name_model")
         if not name or not model or not giver:
             return ""
-        return name if (model_line(model) or model.strip().lower()) == giver else ""
+        # The giver is read as a line again: one kept before every maker's
+        # versions were one mind (``gpt-5``) is read as it is now (``gpt``).
+        line = model_line(model) or model.strip().lower()
+        return name if line == (model_line(giver) or giver.strip().lower()) else ""
 
     def model(self) -> str:
         """The model that signs this mind's memories: the one that introduced

@@ -101,8 +101,16 @@ def display_name(model: str) -> str:
 def model_line(model: object) -> str:
     """The line a model belongs to, which is one mind across its versions:
     ``claude-opus-5-5``, ``claude-opus-5-5[1m]`` and ``claude-opus-6`` are all
-    ``opus``. An id that isn't a Claude model's is its own line: its base id,
-    lowercased. ``""`` when there is no model id."""
+    ``opus``; ``gpt-5`` and ``gpt-5.1`` are both ``gpt``. ``""`` when there is
+    no model id.
+
+    Any other maker's id keeps the words that name a product or a tier and
+    sets aside what only says which version, size or build it is
+    (``_family``): ``deepseek-v4.1-flash`` and
+    ``ollama-cloud/deepseek-v4.1-flash-subscription`` are both
+    ``deepseek-flash``, and ``gpt-5-mini`` (``gpt-mini``) is not ``gpt-5``.
+    A name a person gave a mind (``Rowan``) is its own line. The page reads
+    lines by the same rule (``modelLine`` in ``companion/page/shared/words.js``)."""
 
     model = clean_model_id(model)
     if not model:
@@ -110,7 +118,49 @@ def model_line(model: object) -> str:
     base = _base_id(model).lower()
     match = (re.fullmatch(r"claude-([a-z]+)-\d+(?:-\d{1,2})?", base)
              or re.fullmatch(r"claude-\d+(?:-\d{1,2})?-([a-z]+)", base))
-    return match.group(1) if match else base
+    if match:
+        return match.group(1)
+    # Any other Claude id is its base id, as it always was.
+    return base if base.startswith("claude") else _family(base)
+
+
+# What a model id may carry beside its product's name, set aside when finding
+# its line: a release or build word, a quantization.
+_NOISE_WORDS = frozenset({
+    "latest", "preview", "exp", "experimental", "instruct", "it", "chat",
+    "hf", "gguf", "mlx", "awq", "gptq", "fp8", "fp16", "bf16", "int4", "int8",
+})
+# A version (``5``, ``2507``, ``20250514``, ``v4``), a size (``70b``, ``8x7b``,
+# ``a3b``, the active parameters) or a context length (``128k``).
+_SET_ASIDE = re.compile(r"\d+|v\d+|a?\d+(?:x\d+)?[bmk]")
+# Digits fused onto a word are its version: ``qwen3``, ``k2``, ``r1``, ``o3``.
+_FUSED_VERSION = re.compile(r"([a-z]+)\d+")
+
+
+def _family(base: str) -> str:
+    """The line of a base id that isn't a Claude model's (``model_line``).
+
+    Set aside: a ``:tag`` or ``@snapshot`` (``:30b``, ``:latest``, ``:free``),
+    a gateway plan's ``-subscription``, and every token that is a version, a
+    size or a noise word (``_SET_ASIDE``, ``_NOISE_WORDS``); digits fused onto
+    a word are its version (``qwen3`` is ``qwen``, ``r1`` is ``r``). Every
+    other word stays, since it names a product or a tier (``mini``, ``flash``,
+    ``pro``, ``coder``, ``air``, ``4o``). When unsure, a token stays: a line
+    too narrow only calls an earlier self a colleague, and one too wide makes
+    two minds one. So ``deepseek-r1`` (``deepseek-r``) is not ``deepseek-v3``
+    (``deepseek``), ``kimi-k2`` is ``kimi-k1.5`` (``kimi-k``), and ``o3``
+    (``o``) is not ``o4-mini`` (``o-mini``). An id with nothing left after
+    that is its own line, its base id."""
+
+    name = re.split(r"[:@]", base, maxsplit=1)[0]
+    name = re.sub(r"-subscription$", "", name)
+    kept = []
+    for token in re.split(r"[-_.]+", name):
+        if not token or token in _NOISE_WORDS or _SET_ASIDE.fullmatch(token):
+            continue
+        fused = _FUSED_VERSION.fullmatch(token)
+        kept.append(fused.group(1) if fused else token)
+    return "-".join(kept) or base
 
 
 def same_mind(a: object, b: object) -> bool:
@@ -118,6 +168,20 @@ def same_mind(a: object, b: object) -> bool:
 
     a, b = model_line(a), model_line(b)
     return bool(a) and a == b
+
+
+def addressed_to(line: object, model: object) -> bool:
+    """Whether a question kept for ``line`` (its ``for_model``) is for
+    ``model``: the line is the model's. One kept before every maker's versions
+    were one mind is read as a line again (``gpt-5`` is ``gpt`` now). A Claude
+    id kept whole, as 6f0654c kept one, still names no line, as it never did."""
+
+    mine = model_line(model)
+    if not mine or not isinstance(line, str) or not line:
+        return False
+    if line == mine:
+        return True
+    return not line.startswith("claude") and model_line(line) == mine
 
 
 def line_name(line: str) -> str:

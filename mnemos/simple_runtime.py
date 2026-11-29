@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from .authorship import (
+    addressed_to,
     clean_model_id,
     display_name,
     harness_session,
@@ -4309,7 +4310,7 @@ class MnemosRuntime:
                 f"Nothing was changed: this question is for {line_name(addressed)}, and your answer "
                 "isn't signed. Pass signed_as with your exact model id."
             )
-        if addressed and author and model_line(author) != addressed:
+        if addressed and author and not addressed_to(addressed, author):
             return f"This question is for {line_name(addressed)}, not you. Nothing was changed."
         if kind == "reaffirm":
             marker = _BELIEF_MARKER.search(ask.get("prompt") or "")

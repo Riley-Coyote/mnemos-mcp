@@ -64,7 +64,25 @@ export function modelName(model) {
   if (x) return `${x[3][0].toUpperCase()}${x[3].slice(1)} ${x[1]}${x[2] ? '.' + x[2] : ''}`;
   return model || '';
 }
-export const sameModel = (a, b) => !!a && !!b && (a === b || modelName(a) === modelName(b));
+// the line a model is, one mind across its versions, by the rule Mnemos uses (mnemos.authorship.model_line):
+// claude-opus-5-5 and claude-opus-6 are opus, gpt-5 and gpt-5.1 are gpt, gpt-5-mini is gpt-mini
+const NOISE = new Set(['latest', 'preview', 'exp', 'experimental', 'instruct', 'it', 'chat',
+  'hf', 'gguf', 'mlx', 'awq', 'gptq', 'fp8', 'fp16', 'bf16', 'int4', 'int8']);
+export function modelLine(model) {
+  const id = String(model ?? '').trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$/.test(id)) return '';
+  const base = id.toLowerCase().replace(/\[[^\]]*\]$/, '').split('/').pop()
+    .replace(/^(?:[a-z][a-z-]*\.)?anthropic\./, '').replace(/-v\d+(?::\d+)?$/, '').replace(/@\d{8}$/, '')
+    .replace(/-\d{8}$/, '').replace(/-latest$/, '').replace(/(?<=\d)\.(?=\d)/g, '-');
+  const x = base.match(/^claude-([a-z]+)-\d+(?:-\d{1,2})?$/) || base.match(/^claude-\d+(?:-\d{1,2})?-([a-z]+)$/);
+  if (x) return x[1];
+  if (base.startsWith('claude')) return base;
+  const kept = base.split(/[:@]/)[0].replace(/-subscription$/, '').split(/[-_.]+/)
+    .filter((t) => t && !NOISE.has(t) && !/^(?:\d+|v\d+|a?\d+(?:x\d+)?[bmk])$/.test(t))
+    .map((t) => (/^[a-z]+\d+$/.test(t) ? t.replace(/\d+$/, '') : t));
+  return kept.join('-') || base;
+}
+export const sameModel = (a, b) => !!modelLine(a) && modelLine(a) === modelLine(b);
 // a signature is the mind's own when it is its model's, or the name it was given (mnemos.companion.export)
 const given = (who) => (who.agentName || '').trim().toLowerCase();
 export const ownSignature = (model, who) => !!model && (sameModel(model, who.model) || (!!given(who) && model.trim().toLowerCase() === given(who)));

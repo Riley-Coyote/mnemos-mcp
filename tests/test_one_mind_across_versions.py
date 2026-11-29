@@ -149,7 +149,7 @@ def _handoffs(rt, *models):
     ("claude-3-5-sonnet-20241022", "sonnet"),
     ("claude-haiku-4-5-20251001", "haiku"),
     ("claude-fable-5-1", "fable"),
-    ("gpt-5", "gpt-5"),
+    ("gpt-5", "gpt"),  # every maker's versions are one line (test_every_maker_is_one_mind)
     ("", ""),
     ("<synthetic>", ""),
 ])
@@ -449,7 +449,7 @@ def _write(rt, model, created_at, n=1):
 
 
 @pytest.mark.parametrize("model, line", [
-    ("gpt-5", "gpt-5"), ("GPT-5", "gpt-5"), ("gpt-4o", "gpt-4o"),
+    ("gpt-5", "gpt"), ("GPT-5", "gpt"), ("gpt-4o", "gpt-4o"),
     ("grok 4", ""), ("<synthetic>", ""), ("", ""), ("   ", ""), (None, ""),
     ("claude-opus-5-5[1M]", "opus"),
     ("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5-v1:0", "opus"),
