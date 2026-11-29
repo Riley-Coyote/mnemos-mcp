@@ -390,25 +390,28 @@ def _dream_material(path, since, scope, model, said) -> dict:
             "new": given("impact", DREAM_NEW, newest=True),
             "beliefs": beliefs,
         }
-        material["rhymes"] = _rhymes(store, path, scope, since)
+        material["rhymes"], material["rhymes_unseen"] = _rhymes(store, path, scope, since)
         return material
     finally:
         store.close()
 
 
-def _rhymes(store, path, scope, since) -> list[dict]:
-    """New memories beside older ones near them in meaning: for each memory the
-    agent kept since the last dream, the newest first, the nearest it kept at
-    least RHYME_OLDER before, that no link joins to it already, near enough to
-    rhyme and not so near it says the same again (RHYME_SIMILARITY). At most
+def _rhymes(store, path, scope, since) -> tuple[list[dict], str]:
+    """New memories beside older ones near them in meaning, and why they
+    couldn't be looked for (``""`` when they were): for each memory the agent
+    kept since the last dream, the newest first, the nearest it kept at least
+    RHYME_OLDER before, that no link joins to it already, near enough to rhyme
+    and not so near it says the same again (RHYME_SIMILARITY). At most
     DREAM_RHYMES, each older memory in one. None where meaning can't be
-    searched on this machine: the dream is given the rest."""
+    searched on this machine, or the search fails: the dream is given the
+    rest, and the hour's record says why (``rhymes_unseen``), where until
+    now the rhymes were gone without a word."""
     try:
         from .store.embedding_index import EmbeddingIndex
 
         index = EmbeddingIndex(db_path=str(path), read_only=True)
         if not index.available:
-            return []
+            return [], _unsearchable(index)
         conn = store._get_conn()
         fresh = [dict(row) for row in conn.execute(
             "SELECT id, content, created_at FROM engrams "
@@ -418,7 +421,7 @@ def _rhymes(store, path, scope, since) -> list[dict]:
             (scope["agent_id"], scope["person_id"], scope["project_scope"], since, RHYME_NEW_LOOKED_AT),
         ).fetchall()]
         if not fresh:
-            return []
+            return [], ""
         cutoff = (datetime.now(timezone.utc) - RHYME_OLDER).isoformat()
         older = {row["id"]: dict(row) for row in conn.execute(
             "SELECT id, content, created_at FROM engrams "
@@ -427,7 +430,7 @@ def _rhymes(store, path, scope, since) -> list[dict]:
             (scope["agent_id"], scope["person_id"], scope["project_scope"], cutoff),
         ).fetchall()}
         if not older:
-            return []
+            return [], ""
         low, high = RHYME_SIMILARITY
         pairs: list[dict] = []
         used: set[str] = set()
@@ -453,9 +456,16 @@ def _rhymes(store, path, scope, since) -> list[dict]:
                 break
             if len(pairs) >= DREAM_RHYMES:
                 break
-        return pairs
-    except Exception:
-        return []
+        # A search that couldn't embed turns meaning off for the process, and
+        # finds nothing from then on.
+        return pairs, "" if index.available else _unsearchable(index)
+    except Exception as exc:
+        return [], f"{type(exc).__name__}: {_line(str(exc))}" if str(exc) else type(exc).__name__
+
+
+def _unsearchable(index) -> str:
+    """Why meaning can't be searched with this index."""
+    return _line(str(getattr(index, "unavailable_reason", None) or "meaning search is off on this machine"))
 
 
 # A question's machinery, which a dream needn't read: the memories it was
@@ -545,23 +555,33 @@ def _dream_prompt(agent_id, material) -> str:
 
 def _prepare(kind, store, since, scope, model, agent_id, records, online=None):
     """An hour's prompt, what was waiting for it, why it would skip (``""`` when
-    it wouldn't), and the questions a dream is given (``[]`` for the others).
+    it wouldn't), the questions a dream is given (``[]`` for the others), and
+    what the hour's record notes besides: a dream's ``rhymes_unseen``, why its
+    rhymes couldn't be looked for, when they couldn't (``{}`` otherwise).
     ``online`` is whether an own hour or our hour has the web (``_prompt``)."""
     if kind == "dream":
         material = _dream_material(store, since, scope, model, _said_in_dreams(records))
         waiting = {key: len(material[key]) for key in ("fading", "facts", "returning", "reaffirm", "new", "rhymes")}
         waiting["questions"] = (waiting["fading"] + waiting["facts"] + waiting["returning"]
                                 + waiting["reaffirm"] + waiting["new"])
+        # A dream runs on its questions and its rhymes: a new memory with no
+        # question and no rhyme gives it nothing, so the skip says what was
+        # looked for, and why the rhymes couldn't be, when they couldn't.
+        unseen = material["rhymes_unseen"]
         skip = "" if waiting["questions"] or waiting["rhymes"] else (
-            f"Nothing to dream over: no question waits, and nothing new since {_minute(since)}."
+            "Nothing to dream over: no memory's question waits, and "
+            + (f"whether anything kept since {_minute(since)} echoes an older memory couldn't be "
+               f"looked for ({unseen})." if unseen else
+               f"nothing kept since {_minute(since)} echoes an older memory.")
         )
         said = [q["id"] for key in ("fading", "facts", "returning", "reaffirm", "new") for q in material[key]]
-        return _dream_prompt(agent_id, material), waiting, skip, said
+        return _dream_prompt(agent_id, material), waiting, skip, said, (
+            {"rhymes_unseen": unseen} if unseen else {})
     handoffs, captures, questions, latest = _gather(kind, store, since, scope, model)
     waiting = {"handoffs": len(handoffs), "captures": len(captures), "questions": len(questions)}
     skip = (f"No handoffs or captures since {_minute(since)}."
             if kind == "ours" and not handoffs and not captures else "")
-    return _prompt(kind, agent_id, since, handoffs, captures, questions, latest, online), waiting, skip, []
+    return _prompt(kind, agent_id, since, handoffs, captures, questions, latest, online), waiting, skip, [], {}
 
 
 def _there(path) -> bool:
@@ -717,6 +737,30 @@ def _set_aside(studio: Path, folder: Path):
         yield str(path)
 
 
+# Mnemos's own settings the hour's memory server reads, passed to it by name
+# when the hour has them (``_server_env``): who signs a write the agent didn't
+# sign (MNEMOS_AGENT_MODEL), what the person is called, whether the machine's
+# shared memory is on and where, and which meaning search is used. Never a
+# key or a key's file, nor a setting the server's arguments already decide
+# (its store, agent, person and scope), nor the hour's own budget and model.
+HOUR_SERVER_ENV = (
+    "MNEMOS_AGENT_MODEL", "MNEMOS_PERSON_NAME", "MNEMOS_SHARED_MEMORY", "MNEMOS_SHARED_MEMORY_DB",
+    "MNEMOS_EMBEDDING_PROVIDER", "MNEMOS_EMBEDDING_MODEL",
+)
+
+
+def _server_env(hour_id, environ=None) -> dict[str, str]:
+    """The "env" of the hour's memory server in its mcp.json: the hour's id,
+    and each of HOUR_SERVER_ENV the hour's environment sets. An MCP client
+    starts a server with a small environment of its own and this block, so
+    until now MNEMOS_AGENT_MODEL set for `mnemos life` never reached the
+    server, and the hour's writes were signed by whatever else resolved."""
+    environ = os.environ if environ is None else environ
+    env = {"MNEMOS_HOUR_ID": hour_id}
+    env.update((name, environ[name]) for name in HOUR_SERVER_ENV if (environ.get(name) or "").strip())
+    return env
+
+
 def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_bin, model=HOUR_MODEL,
                        online=False):
     folders = read_dirs()
@@ -725,7 +769,7 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
         "type": "stdio", "command": mnemos_bin,
         "args": ["--db-path", str(store), "--agent-id", scope["agent_id"],
                  "--person-id", scope["person_id"], "--project-scope", scope["project_scope"], "serve"],
-        "env": {"MNEMOS_HOUR_ID": hour_id},
+        "env": _server_env(hour_id),
     }}}
     from .setup import scheduler
 
@@ -816,6 +860,39 @@ def _web_used(blocks, web, seen) -> None:
             web[into].append(value.strip()[:WEB_ITEM_CHARS])
 
 
+# The plan a gateway serves a model on, which it may leave off the name it
+# reports the model by (``_same_model``).
+_GATEWAY_PLANS = ("-subscription",)
+
+
+def _provider_and_name(model: str) -> tuple[str, str]:
+    """A model id, lowercased, split at its last "/" into the provider's path
+    and the model's own name, without a gateway plan (``_GATEWAY_PLANS``):
+    ``ollama-cloud/deepseek-v4.1-flash-subscription`` is
+    ``("ollama-cloud", "deepseek-v4.1-flash")``."""
+    provider, _, name = model.strip().lower().rpartition("/")
+    for plan in _GATEWAY_PLANS:
+        if name.endswith(plan) and len(name) > len(plan):
+            name = name[:-len(plan)]
+    return provider, name
+
+
+def _same_model(configured: str, seen: str) -> bool:
+    """Whether the model an hour reports is the one it was started as. Through
+    a gateway the harness can report the provider's short name for exactly the
+    model asked for: ``ollama-cloud/deepseek-v4.1-flash-subscription`` runs as
+    ``deepseek-v4.1-flash``. So the provider's path and the plan are set
+    aside, and nothing else: no version, date or family is, since the guard is
+    there to stop a different model writing as this mind. Where both name a
+    provider, it is the same one. Not ``authorship.same_mind``, which takes
+    every version of a line as one mind, nor its base id, which reads
+    ``deepseek-v4`` and ``deepseek-v3`` alike."""
+    if configured == seen:
+        return True
+    (ours, name), (theirs, reported) = _provider_and_name(configured), _provider_and_name(seen)
+    return bool(name) and name == reported and (not ours or not theirs or ours == theirs)
+
+
 def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_MODEL):
     usage_by_id = {}
     web = {"searched": [], "read": []}
@@ -858,7 +935,8 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                     continue
                 if event.get("type") == "system" and event.get("subtype") == "init":
                     model = event.get("model") or ""
-                    if isinstance(model, str) and model and model not in (hour, "<synthetic>"):
+                    if (isinstance(model, str) and model and model != "<synthetic>"
+                            and not _same_model(hour, model)):
                         seen_model = model
                         stop("guard")
                 elif event.get("type") == "assistant":
@@ -871,7 +949,7 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                                 break
                         continue
                     if (isinstance(message_model, str) and message_model
-                            and message_model != hour):
+                            and not _same_model(hour, message_model)):
                         seen_model = message_model
                         stop("guard")
                     _web_used(message.get("content"), web, web_calls)
@@ -950,14 +1028,17 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out) -> dict:
         records = _records(records_path)
         since = since_for(kind, records)
         model = hand_off_model(live, scope)
-        prompt, waiting, skip, said = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
+        prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
         print(f"Dry run · {kind} hour · hand-off · nothing recorded", file=out)
         print(f"Store: {live}", file=out)
         print(f"Since: {_minute(since)}", file=out)
         if skip:
             print("The hour would skip: " + skip, file=out)
+        elif noted.get("rhymes_unseen"):
+            print("Rhymes couldn't be looked for: " + noted["rhymes_unseen"], file=out)
         print("\n── prompt ──\n" + fenced(prompt), file=out)
-        return {"dry_run": True, "kind": kind, "skip": skip, "prompt": fenced(prompt), "waiting": waiting}
+        return {"dry_run": True, "kind": kind, "skip": skip, "prompt": fenced(prompt), "waiting": waiting,
+                **noted}
 
     hour_id = _gen_ulid()
     record = {
@@ -983,10 +1064,11 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out) -> dict:
                 return record
             model = hand_off_model(live, scope)
             record["model"] = model
-            prompt, waiting, skip, said = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
+            prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
             record["waiting"] = waiting
             if kind == "dream":
                 record["said"] = said
+            record.update(noted)
             if skip:
                 record.update(status="skipped", reason=skip)
                 return record
@@ -1043,9 +1125,9 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
         since = since_for(kind, records)
         model, why = hour_model(live, scope)
         online = hour_online(resolved.agent_id, kind)
-        prompt, waiting, skip, said = _prepare(kind, live, since, scope, model or HOUR_MODEL,
-                                               resolved.agent_id, records,
-                                               online if kind in ONLINE_KINDS else None)
+        prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model or HOUR_MODEL,
+                                                      resolved.agent_id, records,
+                                                      online if kind in ONLINE_KINDS else None)
         skip = why or skip
         claude_bin = os.environ.get("MNEMOS_CLAUDE_BIN") or shutil.which("claude")
         mnemos_bin = os.environ.get("MNEMOS_LIFE_MNEMOS_BIN") or shutil.which("mnemos")
@@ -1069,13 +1151,15 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
         print(f"Since: {_minute(since)}", file=out)
         if skip:
             print("The hour would skip: " + skip, file=out)
+        elif noted.get("rhymes_unseen"):
+            print("Rhymes couldn't be looked for: " + noted["rhymes_unseen"], file=out)
         for path in _studio_settings(studio_dir(resolved.agent_id)):
             print(f"Set aside before the hour, into its folder: {path}", file=out)
         print("\n── prompt (stdin) ──\n" + prompt, file=out)
         print("\n── command ──\n" + shlex.join(cmd), file=out)
         print("\n── mcp.json ──\n" + json.dumps(mcp, indent=2), file=out)
         print("\n── settings.json ──\n" + json.dumps(settings, indent=2), file=out)
-        return {"dry_run": True, "kind": kind, "skip": skip, "prompt": prompt, "waiting": waiting,
+        return {"dry_run": True, "kind": kind, "skip": skip, "prompt": prompt, "waiting": waiting, **noted,
                 "online": online}
 
     hour_id = _gen_ulid()
@@ -1133,11 +1217,12 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             record["model"] = model
             online = hour_online(resolved.agent_id, kind)
             record["online"] = online
-            prompt, waiting, skip, said = _prepare(kind, store, since, scope, model, resolved.agent_id, records,
-                                                   online if kind in ONLINE_KINDS else None)
+            prompt, waiting, skip, said, noted = _prepare(kind, store, since, scope, model, resolved.agent_id,
+                                                          records, online if kind in ONLINE_KINDS else None)
             record["waiting"] = waiting
             if kind == "dream":
                 record["said"] = said
+            record.update(noted)
             if skip:
                 record.update(status="skipped", reason=skip)
                 return record
