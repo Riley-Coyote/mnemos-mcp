@@ -211,6 +211,63 @@ def test_guard_mid_hour_keeps_nothing(db, home, monkeypatch):
     guard(db, home, monkeypatch, 'wrong_model_mid')
 
 
+@pytest.mark.parametrize('configured, seen', [
+    ('ollama-cloud/deepseek-v4.1-flash-subscription', 'deepseek-v4.1-flash'),
+    ('ollama-cloud/deepseek-v4.1-flash-subscription', 'ollama-cloud/deepseek-v4.1-flash'),
+    ('ollama-cloud/deepseek-v4.1-flash', 'deepseek-v4.1-flash-subscription'),
+    ('deepseek-v4.1-flash', 'ollama-cloud/deepseek-v4.1-flash-subscription'),
+    ('anthropic/claude-opus-5-5', 'claude-opus-5-5'),
+    ('claude-opus-5-5', 'claude-opus-5-5'),
+    ('DeepSeek-V4.1-Flash', 'deepseek-v4.1-flash'),
+])
+def test_the_guard_knows_a_gateways_name_for_the_same_model(configured, seen):
+    from mnemos.life import _same_model
+    assert _same_model(configured, seen)
+
+
+@pytest.mark.parametrize('configured, seen', [
+    ('deepseek-v4.1-flash', 'deepseek-v4.1'),
+    ('deepseek-v4.1', 'deepseek-v4.1-flash'),
+    ('ollama-cloud/deepseek-v4.1-flash-subscription', 'deepseek-v4.1'),
+    ('deepseek-v4', 'deepseek-v3'),
+    ('claude-opus-5-5', 'claude-sonnet-5-5'),
+    ('claude-opus-5-5', 'claude-opus-6'),
+    ('claude-opus-5-5', 'claude-opus-5-5-20260101'),
+    ('x/foo', 'y/bar'),
+    ('x/foo', 'y/foo'),
+    ('foo-subscription', 'bar-subscription'),
+    ('ollama-cloud/deepseek-v4.1-flash-subscription', 'subscription'),
+    ('ollama-cloud/deepseek-v4.1-flash-subscription', ''),
+    ('deepseek-v4.1-flash', 'deepseek-v4.1-flash-pro'),
+])
+def test_the_guard_still_refuses_a_different_model(configured, seen):
+    from mnemos.life import _same_model
+    assert not _same_model(configured, seen)
+
+
+def test_an_hour_through_a_gateway_keeps_what_it_wrote(db, monkeypatch):
+    """A user's hour ran through a model gateway: asked for
+    ``ollama-cloud/deepseek-v4.1-flash-subscription``, the harness reported
+    ``deepseek-v4.1-flash`` (the same model), and the guard stopped the hour
+    and threw away its writes as another model's."""
+    monkeypatch.setenv('MNEMOS_HOUR_MODEL', 'ollama-cloud/deepseek-v4.1-flash-subscription')
+    monkeypatch.setenv('FAKE_CLAUDE_REPORTS', 'deepseek-v4.1-flash')
+    record = run(db)
+    assert record['status'] == 'done', record
+    assert record['discarded_ids'] == []
+    assert record['journal_ids'] == [rows(db, 'SELECT id FROM journal_entries')[0]['id']]
+
+
+def test_a_look_alike_through_a_gateway_is_still_stopped(db, monkeypatch):
+    monkeypatch.setenv('MNEMOS_HOUR_MODEL', 'ollama-cloud/deepseek-v4.1-flash-subscription')
+    monkeypatch.setenv('FAKE_CLAUDE_REPORTS', 'deepseek-v4.1')
+    record = run(db)
+    assert record['status'] == 'skipped', record
+    assert record['reason'].startswith('The hour ran as deepseek-v4.1, not ')
+    assert record['journal_ids'] == []
+    assert not rows(db, 'SELECT id FROM journal_entries WHERE hour_id=?', (record['id'],))
+
+
 def test_token_ceiling_stops_the_hour(db, monkeypatch):
     monkeypatch.setenv('FAKE_CLAUDE_SCENARIO', 'tokens')
     start = time.monotonic()

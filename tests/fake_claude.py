@@ -34,6 +34,8 @@ mcp = json.loads(Path(argv[argv.index('--mcp-config') + 1]).read_text())
 args = mcp['mcpServers']['mnemos']['args']
 path = args[args.index('--db-path') + 1]
 model = argv[argv.index('--model') + 1] if '--model' in argv else 'claude-opus-5-5'
+# The name the harness reports the model by: a gateway's can be its own.
+reported = os.environ.get('FAKE_CLAUDE_REPORTS') or model
 usage = {'input_tokens': 10, 'cache_creation_input_tokens': 100,
          'output_tokens': 5, 'cache_read_input_tokens': 50}
 
@@ -54,7 +56,7 @@ def entry():
         store.close()
 
 
-def assistant(seen=model, used=usage):
+def assistant(seen=reported, used=usage):
     emit({'type': 'assistant', 'message': {'id': 'm1', 'model': seen, 'usage': used}})
 
 
@@ -66,7 +68,7 @@ if scenario == 'wrong_model_init':
     emit({'type': 'system', 'subtype': 'init', 'model': 'claude-sonnet-5-5'})
     time.sleep(30)
 else:
-    emit({'type': 'system', 'subtype': 'init', 'model': model})
+    emit({'type': 'system', 'subtype': 'init', 'model': reported})
     if scenario == 'ok':
         entry()
         assistant()

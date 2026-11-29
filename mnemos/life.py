@@ -816,6 +816,39 @@ def _web_used(blocks, web, seen) -> None:
             web[into].append(value.strip()[:WEB_ITEM_CHARS])
 
 
+# The plan a gateway serves a model on, which it may leave off the name it
+# reports the model by (``_same_model``).
+_GATEWAY_PLANS = ("-subscription",)
+
+
+def _provider_and_name(model: str) -> tuple[str, str]:
+    """A model id, lowercased, split at its last "/" into the provider's path
+    and the model's own name, without a gateway plan (``_GATEWAY_PLANS``):
+    ``ollama-cloud/deepseek-v4.1-flash-subscription`` is
+    ``("ollama-cloud", "deepseek-v4.1-flash")``."""
+    provider, _, name = model.strip().lower().rpartition("/")
+    for plan in _GATEWAY_PLANS:
+        if name.endswith(plan) and len(name) > len(plan):
+            name = name[:-len(plan)]
+    return provider, name
+
+
+def _same_model(configured: str, seen: str) -> bool:
+    """Whether the model an hour reports is the one it was started as. Through
+    a gateway the harness can report the provider's short name for exactly the
+    model asked for: ``ollama-cloud/deepseek-v4.1-flash-subscription`` runs as
+    ``deepseek-v4.1-flash``. So the provider's path and the plan are set
+    aside, and nothing else: no version, date or family is, since the guard is
+    there to stop a different model writing as this mind. Where both name a
+    provider, it is the same one. Not ``authorship.same_mind``, which takes
+    every version of a line as one mind, nor its base id, which reads
+    ``deepseek-v4`` and ``deepseek-v3`` alike."""
+    if configured == seen:
+        return True
+    (ours, name), (theirs, reported) = _provider_and_name(configured), _provider_and_name(seen)
+    return bool(name) and name == reported and (not ours or not theirs or ours == theirs)
+
+
 def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_MODEL):
     usage_by_id = {}
     web = {"searched": [], "read": []}
@@ -858,7 +891,8 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                     continue
                 if event.get("type") == "system" and event.get("subtype") == "init":
                     model = event.get("model") or ""
-                    if isinstance(model, str) and model and model not in (hour, "<synthetic>"):
+                    if (isinstance(model, str) and model and model != "<synthetic>"
+                            and not _same_model(hour, model)):
                         seen_model = model
                         stop("guard")
                 elif event.get("type") == "assistant":
@@ -871,7 +905,7 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                                 break
                         continue
                     if (isinstance(message_model, str) and message_model
-                            and message_model != hour):
+                            and not _same_model(hour, message_model)):
                         seen_model = message_model
                         stop("guard")
                     _web_used(message.get("content"), web, web_calls)
