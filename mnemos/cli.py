@@ -1176,6 +1176,16 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             person_name = getattr(args, "person_name", None)
             if person_name is None:
                 person_name = environ.get("MNEMOS_PERSON_NAME", "")
+            # While recall matches words only, the wake ends by saying so, in
+            # one line within the packet's budget. Only a look at what is
+            # installed: nothing is loaded, and nothing fails the wake.
+            try:
+                from .interface.context_packet import words_only_wake_line
+                from .store import embedding_index
+
+                words_only = words_only_wake_line(embedding_index.meaning_off())
+            except Exception:
+                words_only = ""
             packet = build_context_packet(
                 store,
                 args.query,
@@ -1190,6 +1200,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
                 workdir=workdir,
                 person_name=person_name,
                 wake=wake,
+                footer=words_only,
             )
             # Waking is living: the day counts on the agent's own clock.
             try:

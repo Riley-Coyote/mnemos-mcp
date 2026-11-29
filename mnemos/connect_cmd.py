@@ -300,6 +300,9 @@ def _one(h: hs.Harness, args: argparse.Namespace) -> int:
     from .shared_memory import enabled
     _say("Shared memory: this agent can read and add to the machine's shared memory."
          if enabled() else "Shared memory: off for this server (MNEMOS_SHARED_MEMORY=off).")
+    words_only = _meaning_line()
+    if words_only:
+        _say(words_only)
     if h.key == "hermes":
         for line in [*_other_profiles(), *_sharing_a_memory(scope)]:
             _say(line)
@@ -382,6 +385,24 @@ def _one(h: hs.Harness, args: argparse.Namespace) -> int:
     for line in h.then:
         _say(f"Then: {line}")
     return 1 if failed else 0
+
+
+def _meaning_line() -> str:
+    """One line when recall here would match words only, with how to turn
+    meaning on; ``""`` when it would match meaning too, or that can't be told
+    (``meaning_off`` looks at what is installed and loads nothing)."""
+    try:
+        from .interface.context_packet import TURN_MEANING_ON
+        from .store.embedding_index import meaning_off
+
+        reason = meaning_off()
+    except Exception:
+        return ""
+    if not reason:
+        return ""
+    how = TURN_MEANING_ON.get(reason)
+    fix = f"To turn it on: {how}" if how else "mnemos doctor says why"
+    return f"Meaning search: off here, so recall will match words only. {fix}"
 
 
 def _rerun(h: hs.Harness, args: argparse.Namespace) -> str:

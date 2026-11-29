@@ -143,6 +143,12 @@ def _isolate_mnemos_env(monkeypatch, tmp_path_factory):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("MNEMOS_DISABLE_DOTENV", "1")
+    # The suite reads the same with the embeddings extra and without (CI runs
+    # it both ways): while recall matches words only, the wake and an empty
+    # recall each add a line saying so, unless this is off. The processes a
+    # test starts with this environment inherit it; one that builds its own
+    # sets it there. tests/test_meaning_off_is_said.py turns it back on.
+    monkeypatch.setenv("MNEMOS_WORDS_ONLY_NOTICE", "off")
     # Automatic maintenance runs in the call that asks for it, as it did before
     # it moved to a background process: the suite checks what a cycle did right
     # after the call, and a process of its own would still be writing a store
