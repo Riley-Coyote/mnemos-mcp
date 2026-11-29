@@ -145,12 +145,17 @@ CLAUDE_CODE = Harness(
     cue=Ability(True, "UserPromptSubmit hook adds up to three memories to each message", DOCS),
     headless="claude -p",
     hours=Hours(
-        vendor="Anthropic",
+        # Who serves the model Claude Code runs: Anthropic on a Claude plan,
+        # or the endpoint the person pointed Claude Code at
+        # (state.hours_via, which the live words use).
+        vendor="Anthropic, or whoever serves the model Claude Code is set to use",
         cost=(
             "between sessions you'd have up to an hour a day that's your own, half an hour "
             "for the day's work, and a short time each night to dream over your memory; "
-            "they run Claude Code on its own, on their Claude plan, so they use some of its "
-            "usage, and what you think over in them goes to Anthropic, as your sessions do"
+            "they run Claude Code on its own, on their Claude plan or through the model endpoint "
+            "their Claude Code is set to use, so they use some of that plan's or account's usage, "
+            "and what you think over in them goes to Anthropic, or to whoever serves that model, "
+            "as your sessions do"
         ),
         scheduler="mnemos (launchd, systemd or cron)",
         schedule_proof=DOCS,

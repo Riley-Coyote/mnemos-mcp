@@ -190,10 +190,8 @@ def test_a_memory_that_is_not_claudes_can_be_handed_an_hour(db):
 
     work(db, model=GPT)
 
-    refused = run_hour("ours", db_path=str(db), **SCOPE)
-    assert refused["status"] == "skipped"
-    assert "The quiet hours run Claude" in refused["reason"]
-
+    # Since 2026-11-28 Mnemos runs its hour too (tests/test_any_model_hours.py);
+    # it can still be handed one, to take in its own session.
     record, printed = hand(db)
     assert record["status"] == "done", record["reason"]
     assert record["model"] == GPT

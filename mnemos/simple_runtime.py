@@ -906,12 +906,16 @@ When you talk to the human, never mention tools, databases, scopes, or model ids
 _ONBOARDING_RITUAL = f"{_ONBOARDING_HEAD} Before other work, {_RITUAL_INTRO}\n{_RITUAL_STEPS}"
 
 # What the first session has the agent tell the person about the quiet hours:
-# what they are and what they cost, in the words setup uses.
+# what they are and what they cost, in the words setup uses, true whether
+# Claude Code runs Claude on their plan or another model through an endpoint
+# (the walk-through says which, ``state.hours_cost``).
 _HOURS_TOLD = (
     "between sessions you'd have up to an hour a day that's your own, half an hour "
     "for the day's work, and a short time each night to dream over your memory; "
-    "they run Claude Code on its own, on their Claude plan, so they use some of its "
-    "usage, and what you think over in them goes to Anthropic, as your sessions do"
+    "they run Claude Code on its own, on their Claude plan or through the model endpoint "
+    "their Claude Code is set to use, so they use some of that plan's or account's usage, "
+    "and what you think over in them goes to Anthropic, or to whoever serves that model, "
+    "as your sessions do"
 )
 
 
@@ -1066,10 +1070,8 @@ def _claude_code_hours_walk(agent_id: str, db_path, *, before: bool) -> list[str
                 f"  - {name[0].upper() + name[1:]}, "
                 f"{_claude_code_hour_now(kind, now[kind], before=before)}. {said}"
             )
-        lines.append(
-            "  They run Claude Code on its own, on their Claude plan, so they use some of its "
-            "usage, and what you think over in them goes to Anthropic, as your sessions do."
-        )
+        cost = state.hours_cost(state.hours_via(), whose="their", thinks="you think")
+        lines.append(f"  {cost[0].upper() + cost[1:]}, as your sessions do.")
         lines.append(
             "  Do exactly what they said, an hour at a time, with the line that matches (ours or "
             "dream in place of mine; the time they chose after --at; add --online for an hour "

@@ -139,7 +139,14 @@ def _isolate_mnemos_env(monkeypatch, tmp_path_factory):
         "MNEMOS_HOUR_ID",
         # A host app's budget for the one hour it runs: from a developer's
         # shell, every hour in the suite would have it.
-        "MNEMOS_HOUR_MINUTES", "MNEMOS_HOUR_TOKEN_CEILING",
+        "MNEMOS_HOUR_MINUTES", "MNEMOS_HOUR_TOKEN_CEILING", "MNEMOS_HOUR_MODEL",
+        # Where a developer's Claude Code reaches its model: a session run
+        # through a gateway or proxy would otherwise give every hour in the
+        # suite an endpoint (mnemos/life.py, ENDPOINT_ENV).
+        "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_CUSTOM_HEADERS", "API_TIMEOUT_MS",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("MNEMOS_DISABLE_DOTENV", "1")

@@ -396,7 +396,8 @@ def test_daemon_install_hours_previews_then_schedules(launchd, claude, capsys):
     assert not _agents().exists() and launchd.calls == []
     assert "hour-mine — The agent's own hour" in preview
     assert f"env:      MNEMOS_CLAUDE_BIN={claude}" in preview
-    assert "they run Claude on its own and use your Claude plan" in preview
+    assert ("they run Claude Code on its own, on your Claude plan or through the model "
+            "endpoint your Claude Code is set to use") in preview
 
     assert main(["daemon", "install", *SCOPE, "--hours", "--mine-at", "07:30",
                  "--ours-at", "21:15", "--write"]) == 0

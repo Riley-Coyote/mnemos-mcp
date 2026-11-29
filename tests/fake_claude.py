@@ -22,6 +22,11 @@ Path(os.environ['FAKE_CLAUDE_LOG']).write_text(json.dumps({
     'argv': argv, 'stdin': prompt,
     'env_hour': os.environ.get('MNEMOS_HOUR_ID'),
     'env_config': os.environ.get('CLAUDE_CONFIG_DIR'),
+    'env_agent_model': os.environ.get('MNEMOS_AGENT_MODEL'),
+    # The endpoint the hour reaches its model through (mnemos/life.py,
+    # ENDPOINT_ENV), as this process was given it.
+    'env_endpoint': {name: value for name, value in os.environ.items()
+                     if name.startswith('ANTHROPIC_') or name == 'API_TIMEOUT_MS'},
     # Where it started, and the Claude Code settings it would have found
     # there as the project's (--setting-sources project).
     'cwd': os.getcwd(),
