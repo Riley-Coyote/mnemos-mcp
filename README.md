@@ -103,8 +103,10 @@ that the memory will carry, and with your yes sets up whatever isn't.
 Mnemos needs Python 3.10 or newer. Install it where it will stay: the hooks
 call the `mnemos` that set them up, by its full path. The `embeddings` extra
 brings the local model's libraries, PyTorch among them (several hundred MB), and
-`mnemos embeddings download` fetches the model once (about 90 MB). Without it,
-Mnemos still works, but recall matches words only.
+`mnemos embeddings download` fetches the model once (about 90 MB). Meaning search
+needs both: without either, Mnemos still works, but recall matches words only,
+and the agent's wake and an empty recall say so. `mnemos doctor` shows which
+you have (`Semantic:`).
 
 It runs on macOS and Linux. On Windows the memory and its tools work; the
 scheduled parts need macOS or Linux. [The guide][guide] has every setup, and
@@ -120,6 +122,10 @@ what each one turns on.
 - **What bears on a message comes up.** For now in Claude Code, each message you
   send can bring up to three memories that may bear on it, one line each. Most
   bring none.
+- **Nothing is kept unless the agent keeps it.** The hooks only bring memory
+  in. In Claude Code, a session that did real work and kept nothing is asked
+  once, as it stops, whether something is worth keeping; "nothing" is a fine
+  answer.
 - **It keeps its memory in its own words.** Twelve tools: it keeps what's
   durable, recalls, corrects what turned out wrong, and answers what its memory
   asks. What it writes is signed with the model that wrote it, so a model

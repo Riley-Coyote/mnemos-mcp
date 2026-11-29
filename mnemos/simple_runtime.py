@@ -64,6 +64,8 @@ from .interface.context_packet import (
     shown_memories,
     standing_words,
     whose_handoff,
+    words_only_empty_line,
+    words_only_wake_line,
 )
 from .place import place_of
 from .retrieval.reactive import MATCHED_WORDS, ReactiveRetriever, RetrievalResult
@@ -5206,7 +5208,8 @@ class MnemosRuntime:
         # Onboarding reads the store exactly as the session found it.
         status = self._onboarding_status()
         self._current_session()
-        packet = self._briefing_packet(session_counter=self._current_session())
+        words_only = self._words_only_wake_line()
+        packet = self._briefing_packet(session_counter=self._current_session(), footer=words_only)
         self._record_briefing_shown(packet)
         shown = packet.get("shown") or {}
         asked = set(shown.get("questions") or [])
@@ -5235,6 +5238,8 @@ class MnemosRuntime:
                     f"Nothing to wake with yet in my own words, but {count} kept: "
                     "recall finds them when something needs them."
                 )
+                if words_only:
+                    parts.append(words_only)
                 # Recall reaches them, so this isn't the silent amnesia the
                 # empty-packet streak exists to catch: it is left as it is.
                 return "\n\n".join(parts)
@@ -5312,6 +5317,7 @@ class MnemosRuntime:
         reader_model: str | None = None,
         reader_session: str | None = None,
         session_counter: int | None = None,
+        footer: str = "",
     ) -> dict[str, Any]:
         """The shared packet, built as the session-start hook builds it.
 
@@ -5335,7 +5341,19 @@ class MnemosRuntime:
             workdir=self._workdir() if workdir is None else workdir,
             older_than_store=self._older_than_store() is not None,
             person_name=named_in_the_environment("MNEMOS_PERSON_NAME"),
+            footer=footer,
         )
+
+    def _meaning_off(self) -> str:
+        """Why recall matches words only in this process, or ``""``
+        (``embedding_index.meaning_off``, told what this runtime's index found)."""
+        from .store import embedding_index
+
+        return embedding_index.meaning_off(self._embedding_index)
+
+    def _words_only_wake_line(self) -> str:
+        """The wake's line while recall matches words only, or ``""``."""
+        return words_only_wake_line(self._meaning_off())
 
     def _query_results(self, query: str, max_results: int, shown: set[str], room: int) -> str:
         """What else matches ``query``, after the packet: notes, then durable
@@ -6336,6 +6354,9 @@ class MnemosRuntime:
                 "No relevant continuity found, in memory or in the archive."
                 if include_archived else "No relevant continuity found."
             )
+            # Nothing found by words alone is not nothing there: an empty
+            # answer says so whenever meaning search is off, set up or not.
+            words_only = words_only or words_only_empty_line(self._meaning_off())
             return f"{said}\n{words_only}" if words_only else said
 
         self._traced_read(*(result.item_id for result in found))

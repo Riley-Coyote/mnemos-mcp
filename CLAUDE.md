@@ -194,5 +194,15 @@ carry it automatically, and changes must not quietly break any of them:
   `mnemos/cue.py`) checks each message the person sends and may add at most
   three memories that bear on it.
 
+All three only bring memory in: nothing is kept unless the agent keeps it. One
+more hook asks for that:
+
+- **The keep reminder** (`mnemos hook stop`, Claude Code's Stop hook;
+  `mnemos/stop.py`): once a session that did real work and kept nothing in
+  memory (no row signed with its session id, no keeping tool called in its
+  transcript), it asks the agent, as it stops, whether something is worth
+  keeping. Never while `stop_hook_active`, never twice a session (the cue's
+  per-session file), and it writes nothing to the store.
+
 Anything that runs on the read path must fail silent and must never create a
 store as a side effect of reading it.

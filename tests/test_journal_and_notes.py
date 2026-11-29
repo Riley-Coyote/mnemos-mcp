@@ -505,9 +505,9 @@ def test_recall_says_journal_rows_are_matches_and_where_a_day_is_listed():
 def test_reading_the_journal_or_the_notes_never_creates_a_store(tmp_path, capsys):
     db = tmp_path / "nothing" / "memory.db"
     assert main(["journal", "--db-path", str(db)]) == 0
-    assert capsys.readouterr().out.strip() == "The journal is empty."
+    assert capsys.readouterr().out.strip().startswith(f"The journal is empty: there's no memory at {db} ")
     assert main(["notes", "--db-path", str(db)]) == 0
-    assert capsys.readouterr().out.strip() == "No notes yet."
+    assert capsys.readouterr().out.strip().startswith(f"No notes yet: there's no memory at {db} ")
     assert main(["notes", "--unread", "--json", "--db-path", str(db)]) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert main(["notes", "reply", "--db-path", str(db), "some-id", "hello"]) == 1
@@ -1307,7 +1307,7 @@ def test_unread_notes_are_the_agents_notes_the_person_has_not_read(tmp_path, cap
     assert "The first note." in out and "The second note." in out and "(unread)" in out, out
     assert "My reply." not in out, "your own reply is not an unread note"
     assert main(["notes", "--unread", *base]) == 0
-    assert capsys.readouterr().out.strip() == "No unread notes."
+    assert capsys.readouterr().out.strip().startswith("No unread notes (the agent ")
     # The whole thread is still there, the agent's notes now read.
     assert main(["notes", *base]) == 0
     thread = capsys.readouterr().out
@@ -1381,11 +1381,11 @@ def test_a_v15_store_is_read_by_the_new_commands_without_being_migrated_or_chang
     before = hashlib.sha256(db.read_bytes()).hexdigest()
 
     assert main(["journal", "--db-path", str(db), *SCOPE_ARGS]) == 0
-    assert capsys.readouterr().out.strip() == "The journal is empty."
+    assert capsys.readouterr().out.strip() == f"The journal is empty (the agent nova, in {db})."
     assert main(["notes", "--json", "--db-path", str(db), *SCOPE_ARGS]) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert main(["notes", "--db-path", str(db), *SCOPE_ARGS]) == 0
-    assert capsys.readouterr().out.strip() == "No notes yet."
+    assert capsys.readouterr().out.strip() == f"No notes yet (the agent nova, in {db})."
     assert main(["doctor", "--db-path", str(db), *SCOPE_ARGS]) == 0
     assert "Mnemos Doctor" in capsys.readouterr().out
 

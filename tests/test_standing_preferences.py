@@ -174,6 +174,7 @@ def _env(folder: Path, session: str = "") -> dict[str, str]:
         "HOME": str(_home(folder)),
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "MNEMOS_DISABLE_DOTENV": "1",
+        "MNEMOS_WORDS_ONLY_NOTICE": "off",
         "PYTHONPATH": ":".join(sys.path),
     }
     if session:

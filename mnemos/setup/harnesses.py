@@ -119,6 +119,10 @@ class Harness:
     # the harness has no hook that reaches the model for it.
     wake_event: str | None = None
     cue_event: str | None = None
+    # The event the keep reminder runs on (``mnemos hook stop``): once a
+    # session, a question when it did real work and kept nothing. Only Claude
+    # Code's Stop is known to give the agent what the hook says.
+    stop_event: str | None = None
     notes: tuple[str, ...] = field(default_factory=tuple)
     hours: Hours | None = None
 
@@ -163,6 +167,7 @@ CLAUDE_CODE = Harness(
     markers=("CLAUDECODE",),
     wake_event="SessionStart",
     cue_event="UserPromptSubmit",
+    stop_event="Stop",
 )
 
 CODEX = Harness(

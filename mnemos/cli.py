@@ -757,6 +757,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Leave out the cue, the hook that brings the memories that bear on each message",
     )
     p_connect.add_argument(
+        "--no-stop", action="store_true",
+        help=(
+            "Claude Code: leave out the keep reminder, the Stop hook that asks once a "
+            "session whether something is worth keeping when it kept nothing"
+        ),
+    )
+    p_connect.add_argument(
         "--no-upkeep", action="store_true",
         help="Don't schedule upkeep between sessions",
     )
@@ -827,6 +834,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Print, for the model, the memories that may bear on a message (UserPromptSubmit)",
     )
     _scope_options(p_hook_prompt)
+    p_hook_stop = hook_sub.add_parser(
+        "stop",
+        help=(
+            "Once a session, when it did real work and kept nothing in memory, ask the "
+            "agent whether something is worth keeping (Stop)"
+        ),
+    )
+    _scope_options(p_hook_stop)
 
     # ── hooks ──
     p_hooks = sub.add_parser(
@@ -870,6 +885,15 @@ def main(argv: list[str] | None = None) -> int:
     # The cue is on by default now; --prompt stays accepted for instructions
     # written when it had to be asked for.
     cue_choice.add_argument("--prompt", action="store_true", help=argparse.SUPPRESS)
+    p_hooks_install.add_argument(
+        "--no-stop",
+        action="store_true",
+        help=(
+            "Claude Code: leave out the keep reminder, the Stop hook that asks once a session "
+            "whether something is worth keeping when it did real work and kept nothing (on by "
+            "default). Removes one an earlier install added."
+        ),
+    )
     p_hooks_install.add_argument(
         "--no-upkeep",
         action="store_true",
@@ -1070,7 +1094,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     ships with the package and upgrades with it, instead of going stale in
     a copy someone's harness wrote out months ago.
     """
-    if getattr(args, "hook_command", None) in ("prompt", "session-start"):
+    if getattr(args, "hook_command", None) in ("prompt", "session-start", "stop"):
         # Another harness running Claude Code's hooks (Grok imports them): do
         # nothing, no output and no write. Anything it printed would not reach
         # its model, and a wake would count a day lived that no Claude Code
@@ -1081,8 +1105,10 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             return 0
     if getattr(args, "hook_command", None) == "prompt":
         return _hook_prompt(args)
+    if getattr(args, "hook_command", None) == "stop":
+        return _hook_stop(args)
     if getattr(args, "hook_command", None) != "session-start":
-        print("Usage: mnemos hook session-start|prompt", file=sys.stderr)
+        print("Usage: mnemos hook session-start|prompt|stop", file=sys.stderr)
         return 1
 
     # A memory hiccup must never cost someone their session. Every failure
@@ -1176,6 +1202,16 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             person_name = getattr(args, "person_name", None)
             if person_name is None:
                 person_name = environ.get("MNEMOS_PERSON_NAME", "")
+            # While recall matches words only, the wake ends by saying so, in
+            # one line within the packet's budget. Only a look at what is
+            # installed: nothing is loaded, and nothing fails the wake.
+            try:
+                from .interface.context_packet import words_only_wake_line
+                from .store import embedding_index
+
+                words_only = words_only_wake_line(embedding_index.meaning_off())
+            except Exception:
+                words_only = ""
             packet = build_context_packet(
                 store,
                 args.query,
@@ -1190,6 +1226,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
                 workdir=workdir,
                 person_name=person_name,
                 wake=wake,
+                footer=words_only,
             )
             # Waking is living: the day counts on the agent's own clock.
             try:
@@ -1300,6 +1337,49 @@ def _hook_prompt(args: argparse.Namespace) -> int:
     except BaseException as exc:  # a hook never breaks a prompt, even on Ctrl-C
         if not isinstance(exc, (cue.HookTimeout, cue.StoreBusy)):
             print(f"[mnemos hook] {type(exc).__name__}: {exc}", file=sys.stderr)
+    finally:
+        if finished is not None:
+            finished.set()
+    return 0
+
+
+def _hook_stop(args: argparse.Namespace) -> int:
+    """What an installed Stop hook runs (``mnemos hook stop``): once a
+    session, when it did real work and kept nothing in memory, a question for
+    the agent, given as the hook's ``additionalContext`` (see ``mnemos.stop``).
+
+    Silent and 0 on everything else: an error, an unexpected payload, a store
+    that isn't there, running out of time. Run as the command, the process
+    also ends at its hard stop whatever it is doing."""
+    import time
+
+    from . import cue, stop
+
+    started = time.monotonic()
+    finished = cue.arm_hard_stop(stop.STOP_HARD_SECONDS) if getattr(args, "command_line", False) else None
+    try:
+        raw = cue.read_payload(sys.stdin, deadline=started + 0.25)
+        payload = json.loads(raw.decode("utf-8")) if raw.strip() else None
+        if not isinstance(payload, dict):
+            return 0
+        scope = _cli_scope(args)
+        text = stop.stop_hook(
+            payload,
+            db_path=scope.db_path,
+            agent_id=scope.agent_id,
+            person_id=scope.person_id,
+            project_scope=scope.project_scope,
+            deadline=started + stop.STOP_BUDGET,
+        )
+        if text:
+            out = json.dumps({
+                "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": text},
+            }, ensure_ascii=False)
+            if finished is not None:
+                finished.set()
+            _write_whole(out + "\n")
+    except BaseException:  # a hook never breaks a turn's end, even on Ctrl-C
+        pass
     finally:
         if finished is not None:
             finished.set()
@@ -2325,6 +2405,9 @@ def _codex_hooks_path() -> Path:
 # itself well before this (``cue.HOOK_SECONDS``); a prompt waits on its hooks,
 # so this only bounds a hook that could not stop itself.
 PROMPT_HOOK_TIMEOUT = 2
+# Claude Code's timeout for the keep reminder, in seconds. The hook stops
+# itself at ``stop.STOP_HARD_SECONDS``.
+STOP_HOOK_TIMEOUT = 5
 
 
 def _cmd_hooks(args: argparse.Namespace) -> int:
@@ -2341,7 +2424,7 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     if getattr(args, "hooks_command", None) != "install":
         print(
             "Usage: mnemos hooks install [claude-code|codex|gemini] [--no-prompt] "
-            "[--no-upkeep] [--write]",
+            "[--no-stop] [--no-upkeep] [--write]",
             file=sys.stderr,
         )
         return 1
@@ -2352,6 +2435,7 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     claude_code = args.client == "claude-code"
     gemini = args.client == "gemini"
     prompt = bool(harness and harness.cue_event) and not getattr(args, "no_prompt", False)
+    keep = bool(harness and harness.stop_event) and not getattr(args, "no_stop", False)
 
     scope_flags: list[str] = []
     for flag, value in (
@@ -2407,6 +2491,15 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         if gemini:
             cue_handler["name"] = "mnemos-cue"
         installing[cue_event] = {"hooks": [cue_handler]}
+    stop_event = harness.stop_event if harness else None
+    if keep and stop_event:
+        installing[stop_event] = {"hooks": [{
+            "type": "command",
+            # `hook stop` always exits 0; the guard covers a Mnemos that can't
+            # run it at all, whose argparse 2 would keep the agent from stopping.
+            "command": shlex.join([_mnemos_command(), "hook", "stop", *scope_flags]) + " || true",
+            "timeout": STOP_HOOK_TIMEOUT,
+        }]}
 
     default_path = _connect.hooks_path(harness) if harness else _claude_code_settings_path()
     path = Path(args.settings).expanduser() if args.settings else default_path
@@ -2458,7 +2551,9 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
 
     actions: dict[str, str] = {}
     for event, item in installing.items():
-        subcommand = "session-start" if event == wake_event else "prompt"
+        subcommand = (
+            "session-start" if event == wake_event else "stop" if event == stop_event else "prompt"
+        )
         listed = hooks[event]
         existing = [e for e in listed if _is_mnemos_hook(e, subcommand)]
         for stale in existing:
@@ -2474,6 +2569,14 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         for cue_hook in cues:
             listed.remove(cue_hook)
         dropped = bool(cues)
+    # The keep reminder left out: the same, for the one an earlier install added.
+    dropped_keep = False
+    if harness and harness.stop_event and not keep and isinstance(hooks.get(harness.stop_event), list):
+        listed = hooks[harness.stop_event]
+        stops = [e for e in listed if _is_mnemos_hook(e, "stop")]
+        for stop_hook in stops:
+            listed.remove(stop_hook)
+        dropped_keep = bool(stops)
 
     atomic_write_text(
         path, json.dumps(settings, indent=2) + "\n", backup_existing=True
@@ -2484,6 +2587,8 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         print(f"  Command: {item['hooks'][0]['command']}")
     if dropped:
         print(f"Removed the Mnemos {cue_event} hook (the cue) from {path}")
+    if dropped_keep:
+        print(f"Removed the Mnemos {harness.stop_event} hook (the keep reminder) from {path}")
     cue_words = (
         "Each message then brings up to three memories that may bear on "
         "it, found by meaning once the session's Mnemos server has its "
@@ -2519,6 +2624,13 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         if prompt:
             print(cue_words)
             print(off)
+        if keep:
+            print(
+                "The hooks only bring memory in: nothing is kept unless the agent keeps it. So "
+                "once a session that did real work and kept nothing, the Stop hook asks it, "
+                "once, whether something is worth keeping."
+            )
+            print(f"  Turn it off: mnemos hooks install {args.client} --no-stop --write")
     if getattr(args, "no_upkeep", False) and not claude_code:
         return 0
     return _background_setup(args, say_hours=claude_code)
@@ -3362,6 +3474,20 @@ def _journal_runtime(args: argparse.Namespace, *, read_only: bool):
     )
 
 
+def _nothing_read(said: str, runtime) -> str:
+    """What `mnemos journal` and `mnemos notes` say when they found nothing,
+    with whose memory they read and where: an empty answer from another
+    agent's store, or from one that isn't there, read exactly like an empty
+    journal (``journal_entries`` returns nothing for a file that's absent)."""
+    agent, db = runtime.scope.agent_id, runtime.db_path
+    if not Path(db).expanduser().exists():
+        return (
+            f"{said}: there's no memory at {db} for the agent {agent}. If the agent "
+            "keeps its memory elsewhere, name it with --agent-id or --db-path."
+        )
+    return f"{said} (the agent {agent}, in {db})."
+
+
 def _utc_minute(created_at: str) -> str:
     """``2026-10-02T04:12:33+00:00`` as ``2026-10-02 04:12 UTC``."""
     return f"{(created_at or '')[:16].replace('T', ' ')} UTC"
@@ -3384,7 +3510,7 @@ def _cmd_journal(args: argparse.Namespace) -> int:
         print(json.dumps(entries, indent=2, ensure_ascii=False))
         return 0
     if not entries:
-        print("The journal is empty.")
+        print(_nothing_read("The journal is empty", runtime))
         return 0
     for index, entry in enumerate(entries):
         if index:
@@ -3419,7 +3545,7 @@ def _cmd_notes(args: argparse.Namespace) -> int:
         print(json.dumps(notes, indent=2, ensure_ascii=False))
         return 0
     if not notes:
-        print("No unread notes." if args.unread else "No notes yet.")
+        print(_nothing_read("No unread notes" if args.unread else "No notes yet", runtime))
         return 0
     for index, note in enumerate(notes):
         if index:
@@ -4467,10 +4593,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     try:
         print("Mnemos Doctor")
         print("-" * 40)
-        print(f"Agent:       {runtime.scope.agent_id}")
-        print(f"Person:      {runtime.scope.person_id}")
-        print(f"Project:     {runtime.scope.project_scope}")
-        print(f"Database:    {runtime.db_path}")
+        _print_scope_status(runtime, getattr(args, "agent_id", None))
         print(f"MCP SDK:      {'yes' if _mcp_available() else 'no'}")
 
         # A diagnostic must not create the thing it inspects: on a fresh or
@@ -4630,6 +4753,52 @@ def _print_meaning_status() -> None:
     print(f"Meaning:      {lines[0]}")
     for line in lines[1:]:
         print(f"              {line}")
+
+
+def _print_scope_status(runtime, agent_id: str | None) -> None:
+    """Doctor's first lines: whose memory, and where, and whether the agent id
+    is only the default and the config was read at all. An agent id nobody set
+    reads exactly like one somebody chose, and a config that can't be read
+    used to be dropped without a word, with everything in it ignored."""
+    from .simple_scope import agent_id_source, config_path, config_problem
+
+    try:
+        source = agent_id_source(agent_id)
+    except Exception:
+        source = ""
+    agent = runtime.scope.agent_id
+    if source == "default":
+        agent += " (the default: no agent id was set with --agent-id, MNEMOS_AGENT_ID or the config)"
+    print(f"Agent:       {agent}")
+    if source == "default":
+        others = _other_memories(runtime.db_path)
+        if others:
+            print(f"             other memories here: {', '.join(others)} (look at one with --agent-id)")
+    print(f"Person:      {runtime.scope.person_id}")
+    print(f"Project:     {runtime.scope.project_scope}")
+    print(f"Database:    {runtime.db_path}")
+    try:
+        problem = config_problem()
+    except Exception:
+        problem = ""
+    if problem:
+        print(f"Config:      can't be read: {config_path()} ({problem})")
+        print("  ATTENTION:  Mnemos is using its defaults, so nothing in its config applies "
+              "(the agent id, the store, every setting). Fix the file or move it aside.")
+
+
+def _other_memories(db_path) -> list[str]:
+    """The agents with a store of their own in ~/.mnemos besides ``db_path``'s,
+    by name; never the shared memory. Only names are read."""
+    try:
+        here = Path(db_path).expanduser().resolve()
+        folder = Path.home() / ".mnemos"
+        return sorted(
+            path.stem for path in folder.glob("*.db")
+            if path.resolve() != here and path.stem not in ("shared-memory", "shared")
+        )[:8]
+    except OSError:
+        return []
 
 
 def _print_meaning_availability() -> None:
@@ -5124,7 +5293,7 @@ def _without_mnemos_hooks(path: Path, *, write: bool) -> tuple[int, str]:
     found = 0
     for event, subcommand in (
         ("SessionStart", "session-start"), ("UserPromptSubmit", "prompt"),
-        ("BeforeAgent", "prompt"),
+        ("BeforeAgent", "prompt"), ("Stop", "stop"),
     ):
         listed = hooks.get(event)
         if not isinstance(listed, list):

@@ -220,8 +220,13 @@ def build_context_packet(
     now: datetime | None = None,
     wake: str = "full",
     session_counter: int | None = None,
+    footer: str = "",
 ) -> dict[str, Any]:
     """Build the packet an agent reads before its first turn.
+
+    ``footer`` is one last line about this process rather than the memory
+    (``words_only_wake_line``): it ends a packet that has a body, and its room
+    is taken from the budget, so the packet with it stays as long as without.
 
     ``reader_model`` and ``reader_session`` are the model and harness session
     about to read it, when the harness says: they decide whether a handoff is
@@ -369,7 +374,8 @@ def build_context_packet(
         "mnemos_engrams": [_serialize_retrieval_result(result) for result in found],
     }
 
-    max_chars = _max_chars(token_budget) + handoff_room(packet)
+    packet["footer"] = footer
+    max_chars = _max_chars(token_budget) + handoff_room(packet) - _footer_room(packet)
     text, shown = _render(packet, max_chars=max_chars)
     packet["shown"] = shown
     # The opening, and the first restart's line in it, show only with a body.
@@ -377,6 +383,7 @@ def build_context_packet(
     # What the briefing rendered is what it showed: the ids a later section
     # must not repeat, and nothing it selected but cut for room.
     text, kept = _append_graph(packet, text, max_chars)
+    text = _with_footer(packet, text)
     packet["mnemos_engrams"] = kept
     if mark_surfaced and wake != "light":
         _record_delivery(
@@ -405,9 +412,20 @@ def format_context_packet(
     packet: dict[str, Any], *, token_budget: int = DEFAULT_TOKEN_BUDGET,
 ) -> str:
     """The briefing text for a packet ``build_context_packet`` returned."""
-    max_chars = _max_chars(token_budget) + handoff_room(packet)
+    max_chars = _max_chars(token_budget) + handoff_room(packet) - _footer_room(packet)
     text, shown = _render(packet, max_chars=max_chars)
-    return _append_graph({**packet, "shown": shown}, text, max_chars)[0]
+    return _with_footer(packet, _append_graph({**packet, "shown": shown}, text, max_chars)[0])
+
+
+def _footer_room(packet: dict[str, Any]) -> int:
+    footer = packet.get("footer") or ""
+    return len(footer) + 2 if footer else 0
+
+
+def _with_footer(packet: dict[str, Any], text: str) -> str:
+    """``text`` with the packet's footer after it, when it has a body."""
+    footer = packet.get("footer") or ""
+    return f"{text}\n\n{footer}" if footer and text else text
 
 
 def carried_count(packet: dict[str, Any]) -> int:
@@ -542,6 +560,62 @@ def room_after(text: str, max_chars: int) -> int:
     """How long a section appended after ``text`` may be, separator included,
     for the whole to stay under ``max_chars``."""
     return max_chars - 1 - len(text) - (2 if text else 0)
+
+
+# ── When recall matches words only ──
+
+# How meaning search turns on, for each reason it's off (``meaning_off``).
+TURN_MEANING_ON = {
+    "not installed": 'pip install "mnemos-continuity[embeddings]", then mnemos embeddings download',
+    "not downloaded": "mnemos embeddings download",
+}
+
+
+# Someone who keeps recall to words on purpose can turn the wake's line and an
+# empty recall's off: MNEMOS_WORDS_ONLY_NOTICE=off. `mnemos doctor`, the health
+# card and `mnemos connect` still say it.
+WORDS_ONLY_NOTICE = "MNEMOS_WORDS_ONLY_NOTICE"
+
+
+def _notice_turned_off() -> bool:
+    try:
+        from ..simple_scope import named_in_the_environment
+
+        said = named_in_the_environment(WORDS_ONLY_NOTICE)
+    except Exception:
+        return False
+    return said.strip().lower() in ("off", "0", "no", "false")
+
+
+def words_only_wake_line(reason: str) -> str:
+    """The wake's one line while recall matches words only (``reason``, from
+    ``embedding_index.meaning_off``), or ``""`` while it matches meaning too.
+
+    It shows in every wake while meaning search is off, and in none once it's
+    on: each session is a mind that wasn't told, and what it does with an
+    empty recall depends on knowing that a memory put in other words was never
+    looked for. One line, so it never crowds the memory out. Without it, a
+    store of a thousand memories and a search for "a password hidden in
+    kitchenware" that missed "the copper kettle holds ..." read as nothing
+    there (a user's agent, Nov 2026). ``WORDS_ONLY_NOTICE`` turns it off."""
+    if not reason or _notice_turned_off():
+        return ""
+    how = TURN_MEANING_ON.get(reason)
+    fix = f"meaning search turns on with: {how}." if how else "mnemos doctor says why meaning search is off."
+    return f"My recall matches words only here, not meaning, so a memory put in other words won't come back; {fix}"
+
+
+def words_only_empty_line(reason: str) -> str:
+    """What an empty recall adds while recall matches words only, or ``""``
+    (and ``""`` with ``WORDS_ONLY_NOTICE`` off)."""
+    if not reason or _notice_turned_off():
+        return ""
+    how = TURN_MEANING_ON.get(reason)
+    fix = f"To turn it on: {how}." if how else "mnemos_health says why."
+    return (
+        "Meaning search is off here, so only words were searched: a memory put "
+        f"in other words can still be there. {fix}"
+    )
 
 
 # ── Whose note is it ──

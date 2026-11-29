@@ -35,6 +35,10 @@ What setup turns on, and how to turn each thing off:
   nothing. Off: `mnemos hooks install claude-code --no-prompt --write`. That
   runs setup again without the cue, so it schedules upkeep unless you add
   `--no-upkeep`. It leaves the quiet hours as they are.
+- **The keep reminder.** The hooks only bring memory in; nothing is kept unless
+  the agent keeps it. So once a session that did real work and kept nothing,
+  a `Stop` hook asks the agent, as it stops, whether something is worth
+  keeping. Off: `mnemos hooks install claude-code --no-stop --write`.
 - **Upkeep between sessions.** Every 4 hours memories fade a little with time
   and related ones are linked, and a deeper pass runs each night at 03:00.
   With no model chosen for Mnemos, all of it runs on your machine. Off:
@@ -400,6 +404,22 @@ mnemos hooks install claude-code --no-prompt --write
 ```
 
 `--prompt`, which once asked for it, is still accepted and changes nothing.
+
+**The keep reminder (Claude Code).** The hooks above only read. The Claude Code
+install also adds a `Stop` hook, `mnemos hook stop`, for what they can't do:
+when the agent finishes a reply in a session that did real work (ten tool
+calls besides Mnemos's own, or six of your messages, by the session's
+transcript) and kept nothing (nothing in the store signed with the session's
+id, and no call in the transcript to a Mnemos tool that keeps something), it
+asks the agent once whether something is worth keeping, as hook feedback the
+agent continues on. "Nothing" is a fine answer, and it never asks the same
+session again; it never asks while the turn is already continuing for a Stop
+hook, or while background work is still running. It reads only, and never
+makes a store. To leave it out, or take it out again:
+
+```bash
+mnemos hooks install claude-code --no-stop --write
+```
 
 **Jev, the cue's judge (optional).** The cue proposes memories by words and
 meaning, and some of what it proposes is only loosely related. Jev, a model

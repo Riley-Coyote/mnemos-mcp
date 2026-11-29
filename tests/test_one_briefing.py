@@ -264,6 +264,7 @@ def _hook(db: Path, tmp_path: Path, *, session: str = OWN, model: str = OPUS,
             "HOME": str(_home(tmp_path)),
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "MNEMOS_DISABLE_DOTENV": "1",
+            "MNEMOS_WORDS_ONLY_NOTICE": "off",
             "PYTHONPATH": ":".join(sys.path),
         },
     )
