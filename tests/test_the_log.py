@@ -266,6 +266,34 @@ def test_with_the_operators_model_set_the_page_reads_the_model_that_signs(monkey
     assert [m["model"] for m in memories["memories"]] == ["gpt-5.1"]
 
 
+def test_an_hour_says_nothing_was_kept_only_when_its_guard_fired(mind):
+    """The page says an hour's words were set aside only when the hour's own
+    record says so, never from whose model the hour ran as: an hour that ran
+    as another model than the one that last introduced itself, and was kept,
+    is not ``guarded``."""
+    hours = Path.home() / ".mnemos" / "hours" / AGENT
+    now = datetime.now(timezone.utc).isoformat()
+    with (hours / "hours.jsonl").open("a") as records:
+        for record in (
+            {"id": "01K6WQKEPTSONNET0000000001", "kind": "mine", "started_at": now, "ended_at": now,
+             "model": "claude-sonnet-5", "status": "done", "reason": "", "store": "live"},
+            {"id": "01K6WQGUARDED0000000000001", "kind": "mine", "started_at": now, "ended_at": now,
+             "model": "claude-haiku-5", "status": "skipped", "store": "live",
+             "reason": "The hour ran as claude-haiku-5, not claude-opus-5-5, so nothing it wrote was kept.",
+             "discarded_ids": []},
+            {"id": "01K6WQBUSY0000000000000001", "kind": "mine", "started_at": now, "ended_at": now,
+             "status": "skipped", "reason": "Another hour is running.", "store": "live"},
+        ):
+            records.write(json.dumps(record) + "\n")
+
+    life = Exporter.for_scope(agent_id=AGENT).export()[0]
+
+    guarded = {hour["id"]: hour["guarded"] for hour in life["hours"]}
+    assert guarded == {"01K6WQBUSY0000000000000001": False, "01K6WQGUARDED0000000000001": True,
+                       "01K6WQKEPTSONNET0000000001": False, HOUR: False}
+    assert log_export.guarded({"status": "done", "discarded_ids": ["journal_x"]})
+
+
 def test_a_practice_hour_is_read_from_its_copy(mind, monkeypatch):
     """A practice hour wrote in a copy of the store; its words are read from
     the copy, read-only, and are not in the real memory."""

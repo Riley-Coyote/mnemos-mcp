@@ -8,7 +8,7 @@
  */
 
 import { SHARED, onlyRead, esc, at, clock, dayKey, dayName, longDay, shortDay, plural, putTo, question, firstLine, opening, titleOf, signedBy, person,
-  forPerson, temperature, tempWord, KIND, ASK, ASK_ORDER, RELATION, trailSentence, modelName, sameModel, ownSignature } from './words.js';
+  forPerson, temperature, tempWord, KIND, ASK, ASK_ORDER, RELATION, trailSentence, modelName, ownSignature } from './words.js';
 
 import { telling, setTelling, canTell, refused } from './tell.js';
 import { herbariumOf, lifeOf, lifeWords, mountLife } from './specimens.js';
@@ -204,7 +204,7 @@ export class Room {
       const pics = h.made.map((p) => life.studio.find((f) => f.path === p)).filter((f) => f && f.picture);
       const ok = h.status === 'done' && !h.reason;
       const facts = [
-        h.modelName ? (h.model && who.model && !sameModel(h.model, who.model) ? `<span class="flag">ran as ${esc(h.modelName)}; nothing it wrote was kept</span>` : `ran as ${esc(h.modelName)}`) : null,
+        h.modelName ? (h.guarded ? `<span class="flag">ran as ${esc(h.modelName)}; nothing it wrote was kept</span>` : `ran as ${esc(h.modelName)}`) : null,
         h.practice ? (h.check === 'rows' ? (h.untouched === false ? '<span class="flag">left something in the real memory</span>' : 'real memory untouched') : 'checked the older way') : null,
         h.refused.length ? `<span class="flag">refused: ${[...new Set(h.refused)].map(esc).join(', ')}</span>` : 'nothing refused',
         ok ? null : `<span class="flag">${esc(h.reason || h.status)}</span>`,

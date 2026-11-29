@@ -400,6 +400,17 @@ class _Reading:
                     f"FROM hypomnema_entries WHERE {clause} ORDER BY created_at DESC LIMIT 40", scope)]
 
 
+def guarded(record: dict) -> bool:
+    """Whether an hour's record says its guard fired: what it wrote was set
+    aside (``discarded_ids``), or it was skipped because it ran as another
+    model (``life._watch``: "The hour ran as X, not Y, so nothing it wrote was
+    kept.")."""
+    if record.get("discarded_ids"):
+        return True
+    reason = str(record.get("reason") or "")
+    return record.get("status") == "skipped" and reason.startswith("The hour ran as ") and "nothing it wrote was kept" in reason
+
+
 def _blocks(event: dict) -> list[dict]:
     message = event.get("message")
     content = message.get("content") if isinstance(message, dict) else None
@@ -686,6 +697,10 @@ class Exporter:
                 "untouched": r.get("live_store_untouched"),
                 "check": "rows" if "live_store_untouched" in r else (
                     "whole-file" if "live_store_unchanged" in r else None),
+                # whether the hour's guard set aside what it wrote, as its
+                # record says (it ran as another model than it was started
+                # as); never guessed from whose name the hour ran under
+                "guarded": guarded(r),
                 "discarded": r.get("discarded_ids") or [], "journal": journal, "notes": notes, "made": made,
                 **self._walked(r["id"], folder),
             })

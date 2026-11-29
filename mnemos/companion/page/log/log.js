@@ -4,7 +4,7 @@
 
 import { Room, parseRoute } from '../shared/room.js';
 import { makePane } from './pane.js';
-import { esc, at, ago, clock, dayName, plural, question, firstLine, temperature, tempWord, KIND, ASK, ASK_ORDER, person, sameModel, modelName, AGENT, withAgent,
+import { esc, at, ago, clock, dayName, plural, question, firstLine, temperature, tempWord, KIND, ASK, ASK_ORDER, person, modelName, AGENT, withAgent,
   visit, sinceThen, waiting } from '../shared/words.js';
 import { tell, telling } from '../shared/tell.js';
 
@@ -40,7 +40,7 @@ function head() {
   }
   const v = [];
   if (h) {
-    v.push(h.model && who.model && !sameModel(h.model, who.model)
+    v.push(h.guarded
       ? `<span class="flag">ran as ${esc(modelName(h.model))}; nothing it wrote was kept</span>` : `<span class="ok">ran as ${esc(h.modelName || who.name)}</span>`);
     if (h.practice) v.push(h.check === 'rows' ? (h.untouched === false ? '<span class="flag">left something in the real memory</span>' : '<span>real memory untouched</span>') : '<span>checked the older way</span>');
     const refused = [...new Set(h.refused || [])];
