@@ -757,6 +757,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Leave out the cue, the hook that brings the memories that bear on each message",
     )
     p_connect.add_argument(
+        "--no-stop", action="store_true",
+        help=(
+            "Claude Code: leave out the keep reminder, the Stop hook that asks once a "
+            "session whether something is worth keeping when it kept nothing"
+        ),
+    )
+    p_connect.add_argument(
         "--no-upkeep", action="store_true",
         help="Don't schedule upkeep between sessions",
     )
@@ -827,6 +834,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Print, for the model, the memories that may bear on a message (UserPromptSubmit)",
     )
     _scope_options(p_hook_prompt)
+    p_hook_stop = hook_sub.add_parser(
+        "stop",
+        help=(
+            "Once a session, when it did real work and kept nothing in memory, ask the "
+            "agent whether something is worth keeping (Stop)"
+        ),
+    )
+    _scope_options(p_hook_stop)
 
     # ── hooks ──
     p_hooks = sub.add_parser(
@@ -870,6 +885,15 @@ def main(argv: list[str] | None = None) -> int:
     # The cue is on by default now; --prompt stays accepted for instructions
     # written when it had to be asked for.
     cue_choice.add_argument("--prompt", action="store_true", help=argparse.SUPPRESS)
+    p_hooks_install.add_argument(
+        "--no-stop",
+        action="store_true",
+        help=(
+            "Claude Code: leave out the keep reminder, the Stop hook that asks once a session "
+            "whether something is worth keeping when it did real work and kept nothing (on by "
+            "default). Removes one an earlier install added."
+        ),
+    )
     p_hooks_install.add_argument(
         "--no-upkeep",
         action="store_true",
@@ -1070,7 +1094,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     ships with the package and upgrades with it, instead of going stale in
     a copy someone's harness wrote out months ago.
     """
-    if getattr(args, "hook_command", None) in ("prompt", "session-start"):
+    if getattr(args, "hook_command", None) in ("prompt", "session-start", "stop"):
         # Another harness running Claude Code's hooks (Grok imports them): do
         # nothing, no output and no write. Anything it printed would not reach
         # its model, and a wake would count a day lived that no Claude Code
@@ -1081,8 +1105,10 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             return 0
     if getattr(args, "hook_command", None) == "prompt":
         return _hook_prompt(args)
+    if getattr(args, "hook_command", None) == "stop":
+        return _hook_stop(args)
     if getattr(args, "hook_command", None) != "session-start":
-        print("Usage: mnemos hook session-start|prompt", file=sys.stderr)
+        print("Usage: mnemos hook session-start|prompt|stop", file=sys.stderr)
         return 1
 
     # A memory hiccup must never cost someone their session. Every failure
@@ -1311,6 +1337,49 @@ def _hook_prompt(args: argparse.Namespace) -> int:
     except BaseException as exc:  # a hook never breaks a prompt, even on Ctrl-C
         if not isinstance(exc, (cue.HookTimeout, cue.StoreBusy)):
             print(f"[mnemos hook] {type(exc).__name__}: {exc}", file=sys.stderr)
+    finally:
+        if finished is not None:
+            finished.set()
+    return 0
+
+
+def _hook_stop(args: argparse.Namespace) -> int:
+    """What an installed Stop hook runs (``mnemos hook stop``): once a
+    session, when it did real work and kept nothing in memory, a question for
+    the agent, given as the hook's ``additionalContext`` (see ``mnemos.stop``).
+
+    Silent and 0 on everything else: an error, an unexpected payload, a store
+    that isn't there, running out of time. Run as the command, the process
+    also ends at its hard stop whatever it is doing."""
+    import time
+
+    from . import cue, stop
+
+    started = time.monotonic()
+    finished = cue.arm_hard_stop(stop.STOP_HARD_SECONDS) if getattr(args, "command_line", False) else None
+    try:
+        raw = cue.read_payload(sys.stdin, deadline=started + 0.25)
+        payload = json.loads(raw.decode("utf-8")) if raw.strip() else None
+        if not isinstance(payload, dict):
+            return 0
+        scope = _cli_scope(args)
+        text = stop.stop_hook(
+            payload,
+            db_path=scope.db_path,
+            agent_id=scope.agent_id,
+            person_id=scope.person_id,
+            project_scope=scope.project_scope,
+            deadline=started + stop.STOP_BUDGET,
+        )
+        if text:
+            out = json.dumps({
+                "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": text},
+            }, ensure_ascii=False)
+            if finished is not None:
+                finished.set()
+            _write_whole(out + "\n")
+    except BaseException:  # a hook never breaks a turn's end, even on Ctrl-C
+        pass
     finally:
         if finished is not None:
             finished.set()
@@ -2336,6 +2405,9 @@ def _codex_hooks_path() -> Path:
 # itself well before this (``cue.HOOK_SECONDS``); a prompt waits on its hooks,
 # so this only bounds a hook that could not stop itself.
 PROMPT_HOOK_TIMEOUT = 2
+# Claude Code's timeout for the keep reminder, in seconds. The hook stops
+# itself at ``stop.STOP_HARD_SECONDS``.
+STOP_HOOK_TIMEOUT = 5
 
 
 def _cmd_hooks(args: argparse.Namespace) -> int:
@@ -2352,7 +2424,7 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     if getattr(args, "hooks_command", None) != "install":
         print(
             "Usage: mnemos hooks install [claude-code|codex|gemini] [--no-prompt] "
-            "[--no-upkeep] [--write]",
+            "[--no-stop] [--no-upkeep] [--write]",
             file=sys.stderr,
         )
         return 1
@@ -2363,6 +2435,7 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     claude_code = args.client == "claude-code"
     gemini = args.client == "gemini"
     prompt = bool(harness and harness.cue_event) and not getattr(args, "no_prompt", False)
+    keep = bool(harness and harness.stop_event) and not getattr(args, "no_stop", False)
 
     scope_flags: list[str] = []
     for flag, value in (
@@ -2418,6 +2491,15 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         if gemini:
             cue_handler["name"] = "mnemos-cue"
         installing[cue_event] = {"hooks": [cue_handler]}
+    stop_event = harness.stop_event if harness else None
+    if keep and stop_event:
+        installing[stop_event] = {"hooks": [{
+            "type": "command",
+            # `hook stop` always exits 0; the guard covers a Mnemos that can't
+            # run it at all, whose argparse 2 would keep the agent from stopping.
+            "command": shlex.join([_mnemos_command(), "hook", "stop", *scope_flags]) + " || true",
+            "timeout": STOP_HOOK_TIMEOUT,
+        }]}
 
     default_path = _connect.hooks_path(harness) if harness else _claude_code_settings_path()
     path = Path(args.settings).expanduser() if args.settings else default_path
@@ -2469,7 +2551,9 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
 
     actions: dict[str, str] = {}
     for event, item in installing.items():
-        subcommand = "session-start" if event == wake_event else "prompt"
+        subcommand = (
+            "session-start" if event == wake_event else "stop" if event == stop_event else "prompt"
+        )
         listed = hooks[event]
         existing = [e for e in listed if _is_mnemos_hook(e, subcommand)]
         for stale in existing:
@@ -2485,6 +2569,14 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         for cue_hook in cues:
             listed.remove(cue_hook)
         dropped = bool(cues)
+    # The keep reminder left out: the same, for the one an earlier install added.
+    dropped_keep = False
+    if harness and harness.stop_event and not keep and isinstance(hooks.get(harness.stop_event), list):
+        listed = hooks[harness.stop_event]
+        stops = [e for e in listed if _is_mnemos_hook(e, "stop")]
+        for stop_hook in stops:
+            listed.remove(stop_hook)
+        dropped_keep = bool(stops)
 
     atomic_write_text(
         path, json.dumps(settings, indent=2) + "\n", backup_existing=True
@@ -2495,6 +2587,8 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         print(f"  Command: {item['hooks'][0]['command']}")
     if dropped:
         print(f"Removed the Mnemos {cue_event} hook (the cue) from {path}")
+    if dropped_keep:
+        print(f"Removed the Mnemos {harness.stop_event} hook (the keep reminder) from {path}")
     cue_words = (
         "Each message then brings up to three memories that may bear on "
         "it, found by meaning once the session's Mnemos server has its "
@@ -2530,6 +2624,13 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         if prompt:
             print(cue_words)
             print(off)
+        if keep:
+            print(
+                "The hooks only bring memory in: nothing is kept unless the agent keeps it. So "
+                "once a session that did real work and kept nothing, the Stop hook asks it, "
+                "once, whether something is worth keeping."
+            )
+            print(f"  Turn it off: mnemos hooks install {args.client} --no-stop --write")
     if getattr(args, "no_upkeep", False) and not claude_code:
         return 0
     return _background_setup(args, say_hours=claude_code)
@@ -5135,7 +5236,7 @@ def _without_mnemos_hooks(path: Path, *, write: bool) -> tuple[int, str]:
     found = 0
     for event, subcommand in (
         ("SessionStart", "session-start"), ("UserPromptSubmit", "prompt"),
-        ("BeforeAgent", "prompt"),
+        ("BeforeAgent", "prompt"), ("Stop", "stop"),
     ):
         listed = hooks.get(event)
         if not isinstance(listed, list):
