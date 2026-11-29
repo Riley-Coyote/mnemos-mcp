@@ -717,6 +717,30 @@ def _set_aside(studio: Path, folder: Path):
         yield str(path)
 
 
+# Mnemos's own settings the hour's memory server reads, passed to it by name
+# when the hour has them (``_server_env``): who signs a write the agent didn't
+# sign (MNEMOS_AGENT_MODEL), what the person is called, whether the machine's
+# shared memory is on and where, and which meaning search is used. Never a
+# key or a key's file, nor a setting the server's arguments already decide
+# (its store, agent, person and scope), nor the hour's own budget and model.
+HOUR_SERVER_ENV = (
+    "MNEMOS_AGENT_MODEL", "MNEMOS_PERSON_NAME", "MNEMOS_SHARED_MEMORY", "MNEMOS_SHARED_MEMORY_DB",
+    "MNEMOS_EMBEDDING_PROVIDER", "MNEMOS_EMBEDDING_MODEL",
+)
+
+
+def _server_env(hour_id, environ=None) -> dict[str, str]:
+    """The "env" of the hour's memory server in its mcp.json: the hour's id,
+    and each of HOUR_SERVER_ENV the hour's environment sets. An MCP client
+    starts a server with a small environment of its own and this block, so
+    until now MNEMOS_AGENT_MODEL set for `mnemos life` never reached the
+    server, and the hour's writes were signed by whatever else resolved."""
+    environ = os.environ if environ is None else environ
+    env = {"MNEMOS_HOUR_ID": hour_id}
+    env.update((name, environ[name]) for name in HOUR_SERVER_ENV if (environ.get(name) or "").strip())
+    return env
+
+
 def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_bin, model=HOUR_MODEL,
                        online=False):
     folders = read_dirs()
@@ -725,7 +749,7 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
         "type": "stdio", "command": mnemos_bin,
         "args": ["--db-path", str(store), "--agent-id", scope["agent_id"],
                  "--person-id", scope["person_id"], "--project-scope", scope["project_scope"], "serve"],
-        "env": {"MNEMOS_HOUR_ID": hour_id},
+        "env": _server_env(hour_id),
     }}}
     from .setup import scheduler
 

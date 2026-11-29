@@ -191,6 +191,53 @@ def test_command_line_and_fences(db, home, tmp_path, kind):
     assert mcp['env']['MNEMOS_HOUR_ID'] == record['id']
 
 
+def dry_run_mcp(db):
+    out = io.StringIO()
+    run(db, dry_run=True, out=out)
+    printed = out.getvalue()
+    block = printed.split('── mcp.json ──\n', 1)[1].split('\n\n── settings.json ──', 1)[0]
+    return json.loads(block)['mcpServers']['mnemos']
+
+
+def test_the_hours_server_is_given_who_signs(db, monkeypatch):
+    """An MCP client starts the hour's memory server with a small environment
+    and the "env" its mcp.json gives, so MNEMOS_AGENT_MODEL set for the
+    `mnemos life` run never reached it: the hour's unsigned writes were signed
+    by whatever else resolved. Mnemos's own settings the server reads go to
+    it by name; keys, and what its arguments already say, never do."""
+    for name in ('MNEMOS_SHARED_MEMORY', 'MNEMOS_SHARED_MEMORY_DB'):
+        monkeypatch.delenv(name, raising=False)
+    settings = {
+        'MNEMOS_AGENT_MODEL': 'deepseek-v4.1-flash',
+        'MNEMOS_PERSON_NAME': 'Ada',
+        'MNEMOS_SHARED_MEMORY': 'off',
+        'MNEMOS_EMBEDDING_PROVIDER': 'local',
+    }
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    kept_out = {
+        'GEMINI_API_KEY': 'secret', 'ANTHROPIC_API_KEY': 'secret', 'MNEMOS_JEV_KEY_FILE': '/k',
+        'MNEMOS_DB_PATH': '/elsewhere.db', 'MNEMOS_AGENT_ID': 'someone-else',
+        'MNEMOS_PERSON_ID': 'other', 'MNEMOS_PROJECT_SCOPE': 'other',
+        'MNEMOS_HOUR_MODEL': 'claude-opus-5-5', 'MNEMOS_HOUR_MINUTES': '5',
+        'MNEMOS_EMBEDDING_MODEL': '  ',
+    }
+    for name, value in kept_out.items():
+        monkeypatch.setenv(name, value)
+    mcp = dry_run_mcp(db)
+    assert mcp['env'] == {'MNEMOS_HOUR_ID': 'dry-run', **settings}
+    args = mcp['args']
+    assert args[args.index('--db-path') + 1] == str(db)
+    assert args[args.index('--agent-id') + 1] == 'claude-code'
+
+
+def test_the_hours_server_env_is_only_the_hour_when_nothing_is_set(db, monkeypatch):
+    from mnemos.life import HOUR_SERVER_ENV
+    for name in HOUR_SERVER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    assert dry_run_mcp(db)['env'] == {'MNEMOS_HOUR_ID': 'dry-run'}
+
+
 def guard(db, home, monkeypatch, scenario):
     monkeypatch.setenv('FAKE_CLAUDE_SCENARIO', scenario)
     start = time.monotonic()
