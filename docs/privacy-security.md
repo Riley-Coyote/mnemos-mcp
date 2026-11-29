@@ -131,15 +131,24 @@ dream never goes online. An own hour scheduled before this setting existed
 keeps the web it had while it stays scheduled; `mnemos hours` says which hours
 can go online, and `mnemos hours on mine --offline --write` takes it away.
 
-**How.** Each hour runs your own Claude Code on its own (`claude -p`), on your
-Claude plan. It loads none of your own Claude Code settings or hooks: only the
-hour's own, with Mnemos as its one MCP server. Claude Code settings left in
+**How.** Each hour runs your own Claude Code on its own (`claude -p`): on your
+Claude plan, or, when your Claude Code is pointed at another model's endpoint,
+through that endpoint, on that account (SETUP.md, "Quiet hours with any
+model"). It loads none of your own Claude Code settings or hooks: only the
+hour's own, with Mnemos as its one MCP server. From your Claude Code user
+settings it takes only the endpoint's variables in their `env` block
+(`ANTHROPIC_BASE_URL`, its key, and the model names), when the hour's own
+environment doesn't set them. The key reaches the claude process and nothing
+else: it isn't written into the hour's files or its record, and Claude Code
+unsets it before every command the hour's shell runs
+(`sandbox.credentials`). Claude Code settings left in
 the agent's studio are moved aside, into the hour's record, before each hour
 starts, and the hour may not write any. It may not read the keys and
 credentials (`~/.ssh`, `~/.aws`, `.env` files and the like) in the home it
 runs with, nor in your account's own home when an app runs it under another.
 
-**What goes to Anthropic**, as from any Claude Code session:
+**What goes to Anthropic**, as from any Claude Code session, or, through an
+endpoint, to whoever serves that model:
 
 - the hour's prompt: the agent's own words for the hour, and short excerpts of
   what's waiting for it (recent handoffs, captures and open questions, and its

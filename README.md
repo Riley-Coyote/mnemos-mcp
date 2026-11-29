@@ -262,11 +262,13 @@ the cue's judge and the quiet hours, each only if you turn it on.
   <img alt="Fig. 4, where Mnemos runs, drawn as a data-flow diagram. Inside a dashed line marking your machine: you, your agent, Mnemos with its hooks, twelve tools and a local model, its memory in SQLite, the scheduler, and its page in your browser. Across the line: your agent's model, which receives whatever the agent reads and where the quiet hours run; and, only with your yes, a model provider, Gemini and the cue's judge, all reached through Mnemos." src="https://raw.githubusercontent.com/Riley-Coyote/mnemos-mcp/main/docs/images/map.png">
 </picture>
 
-For now the quiet hours run through Claude Code, so they come to a memory kept
-mostly by a Claude model: Mnemos doesn't wake another kind of model in an
-agent's memory. They run on your own plan, so what the agent thinks over in
-them goes to Anthropic: its words for the hour, short excerpts of its recent
-memory, its wake, and whatever it reads or recalls. They're off until you choose
+The quiet hours run through Claude Code, as the memory's own model, whoever
+made it: Claude on your own plan, so what the agent thinks over in them goes to
+Anthropic, or any other model your Claude Code reaches through its endpoint, so
+it goes to whoever serves that model
+([SETUP.md](SETUP.md#quiet-hours-with-any-model)): its words for the hour,
+short excerpts of its recent memory, its wake, and whatever it reads or
+recalls. They're off until you choose
 them, one by one: setup turns none on, and your agent tells you about each in
 its first session (or its next one, if it already had Mnemos). Its own hour and our hour stay offline unless you let them
 go online, and a dream never does. With no `claude` command they stay off. To
