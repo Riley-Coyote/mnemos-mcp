@@ -1,5 +1,5 @@
 /* Small words, for the log and its reading room. Times are the viewer's own; names come from the export's identity
- * (the model that signs the memories, named as Mnemos names it). The frame speaks of the mind in the third person;
+ * (the name the mind was given, else the model that signs its memories, named as Mnemos names it). The frame speaks of the mind in the third person;
  * only its own words say "I". */
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -65,9 +65,12 @@ export function modelName(model) {
   return model || '';
 }
 export const sameModel = (a, b) => !!a && !!b && (a === b || modelName(a) === modelName(b));
+// a signature is the mind's own when it is its model's, or the name it was given (mnemos.companion.export)
+const given = (who) => (who.agentName || '').trim().toLowerCase();
+export const ownSignature = (model, who) => !!model && (sameModel(model, who.model) || (!!given(who) && model.trim().toLowerCase() === given(who)));
 export function signedBy(m, who) {
   if (m.author === 'person') return who.person ? `in ${who.person}’s words` : 'in your words';   // a correction, or a memory kept as theirs
-  if (m.model && sameModel(m.model, who.model)) return `signed ${who.name}`;
+  if (ownSignature(m.model, who)) return `signed ${who.name}`;
   if (m.model) return `written by ${modelName(m.model)}, a colleague`;
   if (m.author === 'agent') return `written by ${who.name} before memories were signed`;
   return 'no one can say who wrote it';

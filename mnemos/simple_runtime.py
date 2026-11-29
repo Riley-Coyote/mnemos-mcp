@@ -5113,7 +5113,12 @@ class MnemosRuntime:
                 "(for example claude-opus-5-5), exactly as your system prompt gives it."
             )
 
-        self._set_meta("agent_model", model)
+        # The page names the mind, and tells its own memories from a
+        # colleague's, by this. When the operator's MNEMOS_AGENT_MODEL signs
+        # every write, it is the operator's, not this declaration.
+        env_model = named_in_the_environment("MNEMOS_AGENT_MODEL").strip()
+        signs = clean_model_id(env_model) or model
+        self._set_meta("agent_model", signs)
         self._session_author = clean_model_id(model)
         name = " ".join(agent_name.split())
         self._session_name = name
@@ -5128,7 +5133,7 @@ class MnemosRuntime:
             )
         # An id Mnemos can't parse still names its giver, so two unknown models
         # never share a name.
-        giver = model_line(model) or model.strip().lower()
+        giver = model_line(signs) or signs.strip().lower()
         stored = self._get_meta("agent_name_model", "") or ""
         if name:
             self._set_meta("agent_name", name)
@@ -5163,7 +5168,6 @@ class MnemosRuntime:
             "Your memory is maintained by you — Mnemos never calls another "
             "model to do it.",
         ]
-        env_model = named_in_the_environment("MNEMOS_AGENT_MODEL").strip()
         if env_model:
             lines.append(
                 f"Note: MNEMOS_AGENT_MODEL={env_model} is set in the environment "

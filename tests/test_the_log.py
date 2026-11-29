@@ -212,6 +212,60 @@ def test_the_persons_name_comes_from_the_flag_or_the_environment(mind, monkeypat
     assert Exporter.for_scope(agent_id=AGENT, person="Riley").export()[0]["identity"]["person"] == "Riley"
 
 
+def test_a_mind_the_human_named_is_called_by_its_name_and_its_signed_memories_are_its_own():
+    """A persona the human named Rowan, running on a vendor model: it
+    introduces itself with the model's id and its name, and signs with the
+    name. The page is titled Rowan, and the name goes to the page so its
+    memories signed Rowan read as its own, not a colleague's. Introducing
+    itself again without a name keeps it."""
+    rt = runtime()
+    try:
+        rt.introduce("gpt-5.1", agent_name="Rowan")
+        rt.capture("The garden gate sticks after rain.", signed_as="Rowan")
+        rt.introduce("gpt-5.1")
+    finally:
+        rt.close()
+
+    life, memories = Exporter.for_scope(agent_id=AGENT).export()
+
+    who = life["identity"]
+    assert (who["name"], who["agentName"], who["model"]) == ("Rowan", "Rowan", "gpt-5.1")
+    assert [m["model"] for m in memories["memories"]] == ["Rowan"]
+
+
+def test_a_name_another_model_line_gave_itself_is_not_this_ones():
+    """Another line introducing itself with no name clears the name (as it
+    always has), and the page goes back to the model's name."""
+    rt = runtime()
+    try:
+        rt.introduce("gpt-5.1", agent_name="Rowan")
+        rt.introduce(OPUS)
+    finally:
+        rt.close()
+    who = Exporter.for_scope(agent_id=AGENT).export()[0]["identity"]
+    assert (who["name"], who["agentName"]) == ("Opus 5.5", "")
+
+
+def test_with_the_operators_model_set_the_page_reads_the_model_that_signs(monkeypatch):
+    """MNEMOS_AGENT_MODEL signs every write, whatever the agent declares, so
+    the introduction stores it for the page, not the declared id: else every
+    memory would read as a colleague's."""
+    monkeypatch.setenv("MNEMOS_AGENT_MODEL", "gpt-5.1")
+    rt = runtime()
+    try:
+        rt.introduce("Rowan", agent_name="Rowan")
+        rt.capture("The ferry runs late on Sundays.")
+        assert rt._get_meta("agent_model") == "gpt-5.1"
+    finally:
+        rt.close()
+
+    life, memories = Exporter.for_scope(agent_id=AGENT).export()
+
+    who = life["identity"]
+    assert (who["name"], who["agentName"], who["model"]) == ("Rowan", "Rowan", "gpt-5.1")
+    assert [m["model"] for m in memories["memories"]] == ["gpt-5.1"]
+
+
 def test_a_practice_hour_is_read_from_its_copy(mind, monkeypatch):
     """A practice hour wrote in a copy of the store; its words are read from
     the copy, read-only, and are not in the real memory."""
