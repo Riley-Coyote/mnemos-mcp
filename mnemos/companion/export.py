@@ -824,8 +824,10 @@ class Exporter:
 
         Here: ``{"where": "here", "hours": {kind: {"on", "at", "minutes",
         "online"}}, "cant": sentence or None}``, each hour as it is on this
-        machine now (``state.hours_now``), and ``cant`` saying why none can be
-        turned on here, when none can.
+        machine now (``state.hours_now``), ``cant`` saying why none can be
+        turned on here, when none can, and ``via``, the host of the endpoint
+        the hours reach their model through (``state.hours_via``), or ``""``
+        on the person's Claude plan.
 
         Served from inside Hermes: ``{"where": "hermes", "hours": {kind: {"at",
         "on", "online", "limited", "made_by"} or None}}``, each hour as
@@ -845,6 +847,7 @@ class Exporter:
             from ..setup import scheduler, state
 
             hours = state.hours_now(self.scope.agent_id)
+            via = state.hours_via()
             cant = None
             if scheduler.detect_backend() == "unsupported":
                 cant = cli._NO_SCHEDULER
@@ -852,8 +855,8 @@ class Exporter:
                 cant = f"None can be turned on here: {cli._NO_CLAUDE}."
         except Exception:
             logger.debug("could not read the quiet hours", exc_info=True)
-            return {"where": "here", "hours": None, "cant": None}
-        return {"where": "here", "hours": hours, "cant": cant}
+            return {"where": "here", "hours": None, "cant": None, "via": ""}
+        return {"where": "here", "hours": hours, "cant": cant, "via": via}
 
     def export(self, now: datetime | None = None) -> tuple[dict, dict]:
         """The page's two documents, ``(life, memories)``. Writes nothing."""

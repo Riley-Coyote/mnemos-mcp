@@ -402,3 +402,18 @@ def test_a_named_minds_hours_are_given_the_questions_kept_for_its_model(tmp_path
     material = _dream_material(path, since, SCOPE, 'Rowan', [])
     assert [q['target_id'] for q in material['returning']] == [target]
 
+
+def test_the_pages_settings_say_which_endpoint_the_hours_go_through(db, home, monkeypatch):
+    """The page's Settings said the hours "use your Claude plan" whatever
+    the hours reach their model through. Its quiet hours now carry the host of
+    an endpoint of the person's own (``via``), "" on their Claude plan, and
+    Anthropic's own API, which the desktop app names, is no endpoint."""
+    from mnemos.companion.export import Exporter
+
+    exporter = Exporter.for_scope(db_path=str(db), **{k: SCOPE[k] for k in ('agent_id', 'person_id', 'project_scope')})
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', ANTHROPIC_OWN)
+    assert exporter.quiet_hours()['via'] == ''
+    user_settings(home, {'ANTHROPIC_BASE_URL': 'https://ollama.com', 'ANTHROPIC_AUTH_TOKEN': KEY})
+    quiet = exporter.quiet_hours()
+    assert quiet['via'] == 'ollama.com'
+    assert KEY not in json.dumps(quiet)

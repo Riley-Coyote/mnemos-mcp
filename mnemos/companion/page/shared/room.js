@@ -688,7 +688,7 @@ export class Room {
   hoursPanel() {
     const { who, life } = this.ctx();
     const head = `<div class="set-title">Quiet hours</div>
-        <p class="set-d">Time between conversations that’s ${esc(who.name)}’s own: an hour a day to itself, half an hour for the day’s work, and a short time each night to dream over its memory. They run Claude on its own and use ${person(who) === 'you' ? 'your' : `${esc(person(who))}’s`} Claude plan.</p>`;
+        <p class="set-d">Time between conversations that’s ${esc(who.name)}’s own: an hour a day to itself, half an hour for the day’s work, and a short time each night to dream over its memory. ${life.quietHours?.via ? `They run Claude Code on its own, through the endpoint ${person(who) === 'you' ? 'your' : `${esc(person(who))}’s`} Claude Code uses (${esc(life.quietHours.via)}), on that account.` : `They run Claude on its own and use ${person(who) === 'you' ? 'your' : `${esc(person(who))}’s`} Claude plan.`}</p>`;
     const saved = this.savedHours();
     if (!saved) return `<div class="belief set">${head}<p class="set-d flag">The quiet hours couldn’t be read just now. The page looks again in a moment.</p></div>`;
     const h = this.hours || saved, changed = this.hoursChanged(h, saved), dirty = Object.keys(changed).length > 0;
