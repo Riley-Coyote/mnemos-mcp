@@ -373,13 +373,29 @@ def _unreached(engine, env) -> str:
     return UNREACHED
 
 
+def _names(store, scope) -> dict[str, str]:
+    """The store's given name as the question list reads it
+    (``authorship.declared_names``), or ``{}``: an hour of a named mind reads
+    as its name, and a question kept for the line it runs on is its to answer
+    in its hours as in its sessions. Never fails."""
+    from .authorship import declared_names
+
+    prefix = f"simple:{scope['agent_id']}:{scope['person_id']}:{scope['project_scope']}"
+    try:
+        return declared_names(store.get_meta(f"{prefix}:agent_name", "") or "",
+                              store.get_meta(f"{prefix}:agent_name_model", "") or "")
+    except Exception:
+        return {}
+
+
 def _gather(kind, path, since, scope, model=HOUR_MODEL):
     store = ReadOnlyEngramStore(path)
     try:
         handoffs = store.handoffs_since(since, **scope)
         if kind == "ours":
             return handoffs, store.agent_captures_since(since, **scope), [], []
-        questions = store.pending_reflections(**scope, limit=10_000, reader_model=model)
+        questions = store.pending_reflections(**scope, limit=10_000, reader_model=model,
+                                              names=_names(store, scope))
         return handoffs, [], questions, store.journal_entries(**scope, limit=1)
     finally:
         store.close()
@@ -456,7 +472,8 @@ def _dream_material(path, since, scope, model, said) -> dict:
     store = ReadOnlyEngramStore(path)
     try:
         asked = [q for q in store.pending_reflections(**scope, limit=10_000, reader_model=model,
-                                                       max_surfacings=sys.maxsize)
+                                                       max_surfacings=sys.maxsize,
+                                                       names=_names(store, scope))
                  if q["id"] not in said]
 
         def given(kind, limit, newest=False):

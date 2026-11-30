@@ -370,3 +370,35 @@ def test_anthropics_own_address_doesnt_hide_the_gateway_in_claude_codes_settings
 
     assert record['status'] == 'done', record['reason']
     assert log(tmp_path)['env_endpoint']['ANTHROPIC_BASE_URL'] == 'https://ollama.com'
+
+
+def test_a_named_minds_hours_are_given_the_questions_kept_for_its_model(tmp_path, monkeypatch):
+    """Rowan signs with its name and runs on DeepSeek, so its hours read as
+    Rowan. A question kept for the line Rowan runs on is Rowan's to answer in
+    its own hour and its dream, as it is in its sessions: the hour hands the
+    question list the store's given name (``authorship.declared_names``)."""
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    from mnemos.authorship import model_line
+    from mnemos.life import _dream_material, _gather
+
+    monkeypatch.delenv('MNEMOS_AGENT_MODEL', raising=False)
+    path = tmp_path / 'rowan.db'
+    rt = MnemosRuntime(db_path=str(path), use_dedicated_model=False, **SCOPE)
+    try:
+        rt._ensure_init()
+        rt.introduce('deepseek-v4.1-flash', agent_name='Rowan')
+        kept = rt.capture('The frost came early.', impact='Cover the beds by October.', signed_as='Rowan')
+        target = re.search(r'Memory ID: (engram_\w+)', kept).group(1)
+        rt._store.enqueue_reflection('belief', target, f'Is there a belief here? [evidence:{target}]',
+                                     **SCOPE, for_model=model_line('deepseek-v4.1-flash'))
+    finally:
+        rt.close()
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+
+    _handoffs, _captures, questions, _latest = _gather('mine', path, since, SCOPE, model='Rowan')
+    assert [q['target_id'] for q in questions if q['kind'] == 'belief'] == [target]
+    material = _dream_material(path, since, SCOPE, 'Rowan', [])
+    assert [q['target_id'] for q in material['returning']] == [target]
+
