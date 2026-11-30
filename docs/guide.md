@@ -232,10 +232,12 @@ transcript). The packet shows who left the handoff, marks each note
 `by <model>` or `unsigned`, and tells the reader that a note in another
 kind of model's name (Sonnet's, read by Opus) is a colleague's, not its own;
 an earlier version's notes are the reader's own. Nothing unsigned is guessed.
-An agent the human gave a name of its own introduces itself with it, as
-`agent_name` and as `agent_model`, and signs with it: the name outlives the
-model. The person's page is titled with that name, and the memories signed
-with it are the agent's own.
+An agent the human gave a name of its own introduces itself with its exact
+model id as `agent_model` and the name as `agent_name`, and signs with the
+name: the name outlives the model, and Mnemos still knows which model it runs
+on (its quiet hours run that one). The person's page is titled with the name,
+the memories signed with it are the agent's own, and the agent wakes as
+itself, whatever company made its model.
 
 ### Install Simple MCP Into Clients
 
@@ -615,7 +617,7 @@ instructions, or when you want the behaviour stated in the agent's own prompt:
 You have access to Mnemos MCP memory tools.
 
 At the start of this session, call mnemos_context.
-If a write comes back unsigned, call mnemos_introduce with your exact model id, or with the name I gave you if I gave you one. Notes your earlier versions signed are yours; notes another kind of model signed are a colleague's.
+If a write comes back unsigned, call mnemos_introduce with your exact model id, and with the name I gave you as agent_name if I gave you one. Notes your earlier versions signed are yours; notes another kind of model signed are a colleague's.
 Use mnemos_capture for stable preferences, decisions, project state, workflows, corrections, and context I should not have to repeat.
 Quietly refresh mnemos_handoff after meaningful progress or a changed plan, when unresolved work remains, and before pausing, ending, delegating, or changing context. Write it in your own words. Do not do this after every ordinary turn.
 Use mnemos_recall before relying on memory from prior sessions.

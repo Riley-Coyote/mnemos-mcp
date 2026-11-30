@@ -13,15 +13,53 @@ silent things now say so.
 
 - **The page calls it by its name.** A mind its person named was titled with whatever model id
   its last session introduced itself with, and every memory it had signed with its name read as
-  "a colleague's". `mnemos_introduce` and the server's signing line now say: if the human gave you
-  a name of your own, pass it as `agent_name`, `agent_model` and `signed_as`, because the name
-  outlives the model. The page's heading uses the declared name, and a memory signed with it is
-  the mind's own. An introduce without a name, from the same model, no longer erases the stored
-  one. When the operator set `MNEMOS_AGENT_MODEL`, introduce keeps that for the page too, since
-  it's who signs. A name must still be one word (letters, digits and `._:/@-`).
+  "a colleague's". `mnemos_introduce` and the server's signing line now say: `agent_model` is
+  always your exact model id; if the human gave you a name of your own, pass it as `agent_name`
+  too and sign with it, because the name outlives the model. Mnemos keeps both: the name is who
+  the mind is, the model is what it runs on (its quiet hours run that one). A write without
+  `signed_as` is signed with the session's name. The page's heading uses the name, and a memory
+  signed with it is the mind's own. An introduce without a name, from the same model, no longer
+  erases the stored one. When the operator set `MNEMOS_AGENT_MODEL`, introduce keeps that for the
+  page too, since it's who signs. A name must still be one word (letters, digits and `._:/@-`).
+- **It wakes as itself.** A named mind's sessions woke as a guest in its own memory ("This memory
+  is mostly Rowan's; if I'm not Rowan, I'm visiting"), because the reader is the harness's model
+  and the memory's resident is the name. The name now counts as the model line that gave it, so
+  the mind reads its packet, handoffs, beliefs and questions as its own; another kind of model
+  is still a guest.
 - **"Nothing it wrote was kept" only when it's true.** The page said an hour's words were set
   aside whenever the hour's model didn't match the name the page guessed for the mind. It now
   reads the hour's own record: the guard fired, or something was discarded.
+
+### Any model, all of it
+
+- **Quiet hours for any model.** The hours Mnemos runs refused a memory that wasn't mostly a
+  Claude model's ("The quiet hours run Claude, and this memory is mostly …'s"), so a mind on
+  DeepSeek, GPT or Qwen had to patch Mnemos to have them. They still run through Claude Code,
+  fenced exactly as before, and Claude Code reaches any model an Anthropic-compatible endpoint
+  serves (Ollama, OpenRouter, LiteLLM, a model maker's own API). An hour runs the mind's own
+  model, whoever made it, or the one chosen with `mnemos hours model <model-id> --write` (`auto`
+  to go back). Anthropic doesn't officially support other makers' models in Claude Code; it works
+  in practice. SETUP.md's "Quiet hours with any model" says how.
+- **The hours find the model's endpoint.** An hour loads none of the person's Claude Code
+  settings and a scheduled job starts with almost no environment, so a gateway set in Claude
+  Code's settings (`env` in `~/.claude/settings.json`) never reached it. The hour's Claude Code
+  is now given the endpoint, its key and its model names from there (or from the environment),
+  and nothing else from that file. The key is unset before every command the hour's shell runs,
+  and written into none of the hour's files or its record. Anthropic's own API address, which the
+  Claude desktop app sets in its sessions, isn't taken for an endpoint of the person's own.
+- **A named mind is itself in its hours.** Its hour runs the model it last introduced itself
+  with, signs with its name, wakes as itself, and is handed the questions kept for its model.
+- **Every maker's versions are one mind.** Only Claude's were: a mind on `gpt-5` that moved to
+  `gpt-5.1` read its earlier memories as a colleague's, and its page said so. Now any maker's
+  versions of a model are one mind (`gpt-5` and `gpt-5.1`, `glm-4.5` and `glm-4.6`, a gateway's
+  name for the same model), while different products stay apart (`gpt-5-mini`, `gemini-2.5-pro`
+  and `gemini-2.5-flash`, `deepseek-r1` and `deepseek-v3`). The page reads them the same way.
+- **What they cost, said truly.** Setup, `mnemos hours` and the page's Settings said the hours
+  run on the person's Claude plan and what the agent thinks over goes to Anthropic. With an
+  endpoint of their own they now say it runs through that endpoint (by its host, never the
+  key), on that account, and goes to whoever serves the model.
+- **A failed hour says what's missing.** An hour on a model that isn't Claude's, with no
+  endpoint, now ends with one line saying the model needs its endpoint, or another model chosen.
 
 ### The hours
 
