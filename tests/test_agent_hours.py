@@ -451,7 +451,7 @@ def test_claude_codes_words_and_defaults_are_as_they_were():
 
     assert "they run Claude Code on its own, on their Claude plan" in _HOURS_TOLD
     assert "goes to Anthropic" in _HOURS_TOLD
-    assert hs.get("claude-code").hours.vendor == "Anthropic"
+    assert hs.get("claude-code").hours.vendor.startswith("Anthropic")
 
 
 @pytest.mark.parametrize("key", ["hermes", "openclaw"])

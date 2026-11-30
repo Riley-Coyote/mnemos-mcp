@@ -925,8 +925,9 @@ def main(argv: list[str] | None = None) -> int:
                 help=(
                     "Also schedule all three quiet hours: an hour a day that's the agent's "
                     "own, half an hour for the day's work, and a short time each night "
-                    "to dream over its memory. They run Claude on its own and use your "
-                    "Claude plan. To choose them one by one: mnemos hours."
+                    "to dream over its memory. They run Claude Code on its own, on your "
+                    "Claude plan or through the model endpoint your Claude Code is set to use. "
+                    "To choose them one by one: mnemos hours."
                 ),
             )
             _p.add_argument(
@@ -956,8 +957,9 @@ def main(argv: list[str] | None = None) -> int:
             "The quiet hours are time between sessions that's the agent's own: its own "
             "hour (mine), half an hour for the day's work (ours) and a short dream each "
             "night (dream). Each is off until you turn it on. They run Claude Code on its "
-            "own and use your Claude plan. Without --write, on, off and keep only say what "
-            "they would change."
+            "own, on your Claude plan or through the model endpoint your Claude Code is set "
+            "to use, with any model it reaches. Without --write, on, off, keep and model only "
+            "say what they would change."
         ),
     )
     _scope_options(p_hours)
@@ -985,6 +987,22 @@ def main(argv: list[str] | None = None) -> int:
                                  help="Keep it off the internet (the default)")
         _p.add_argument("--write", action="store_true",
                         help="Make the change instead of saying what it would be")
+    _p = hours_sub.add_parser(
+        "model",
+        help="Choose the model the hours run, for every agent on this machine, or auto",
+        description=(
+            "The model the quiet hours give Claude Code (its --model), kept as life.model in "
+            "~/.mnemos/config.json. auto takes the choice out: then each hour runs its memory's "
+            "own model (for a mind with a name, the one it last introduced itself with), else "
+            "the model your Claude Code is set to use. MNEMOS_HOUR_MODEL in the environment "
+            "still comes first. A model that isn't Claude needs Claude Code pointed at its "
+            "endpoint (SETUP.md, \"Quiet hours with any model\")."
+        ),
+    )
+    _scope_options(_p)
+    _p.add_argument("model", metavar="MODEL", help="A model id, as Claude Code's --model takes it, or auto")
+    _p.add_argument("--write", action="store_true",
+                    help="Make the change instead of saying what it would be")
 
     # ── uninstall ──
     p_uninstall = sub.add_parser(
@@ -1530,8 +1548,8 @@ def _blueprint(
 # they cost the person, up to an hour and a half a day of Claude on their plan.
 QUIET_HOURS = (
     "up to an hour a day that's its own, half an hour for the day's work, and a "
-    "short time each night to dream over its memory; they run Claude on its own "
-    "and use your Claude plan"
+    "short time each night to dream over its memory; they run Claude Code on its own, "
+    "on your Claude plan or through the model endpoint your Claude Code is set to use"
 )
 _NO_CLAUDE = (
     "they run Claude Code's claude command, and none was found (on your PATH, "
@@ -1989,8 +2007,31 @@ def _for_this_memory(args: argparse.Namespace, *words: str) -> str:
     return shlex.join([*parts, *words])
 
 
+def _hours_model(scope) -> dict:
+    """The model the hours run for this memory and who they are, as the
+    runner would decide it now (``life.hour_mind``): ``{"chosen": life.model
+    or "", "engine": ..., "as": ...}``, the last two ``""`` when it can't be
+    told here (no store yet, or the runner can't load on this system)."""
+    chosen = _state.configured_hour_model()
+    engine = identity = ""
+    try:
+        from . import life
+
+        path = Path(scope.db_path).expanduser()
+        if path.exists():
+            engine, identity = life.hour_mind(path, {
+                "agent_id": scope.agent_id, "person_id": scope.person_id,
+                "project_scope": scope.project_scope,
+            })
+    except Exception:
+        engine = identity = ""
+    return {"chosen": chosen, "engine": engine, "as": identity}
+
+
 def _hours_report(args: argparse.Namespace) -> dict:
-    """The quiet hours as they are now, for ``mnemos hours``."""
+    """The quiet hours as they are now, for ``mnemos hours``. ``hours_via``
+    is the host of the endpoint they reach their model through, or ``""``
+    on the person's Claude plan (``state.hours_via``)."""
     from .setup import scheduler
 
     scope = _cli_scope(args)
@@ -2001,7 +2042,21 @@ def _hours_report(args: argparse.Namespace) -> dict:
         "hours": _state.hours_now(scope.agent_id),
         "choice": _state.hours_choice(scope.agent_id),
         "answered_at": _state.answered_at(scope.agent_id),
+        "model": _hours_model(scope),
+        "hours_via": _state.hours_via(),
     }
+
+
+def _hours_model_line(args: argparse.Namespace, model: dict) -> str:
+    """The model the hours run, in a line, with how to change it."""
+    engine, identity, chosen = model.get("engine"), model.get("as"), model.get("chosen")
+    who = (engine or chosen or "its memory's own, decided as each hour starts") + (
+        f", as {identity}" if identity and identity != engine else "")
+    if chosen:
+        back = _for_this_memory(args, "hours", "model", "auto", "--write")
+        return f"Model: {who}; you chose it (back to its memory's own: {back})"
+    choose = _for_this_memory(args, "hours", "model", "<model-id>", "--write")
+    return f"Model: {who}; to choose another: {choose}"
 
 
 def _hours_print(args: argparse.Namespace, report: dict) -> None:
@@ -2009,10 +2064,10 @@ def _hours_print(args: argparse.Namespace, report: dict) -> None:
     for kind in _state.HOUR_KINDS:
         print(f"  {_hour_line(kind, report['hours'][kind])}")
     print()
-    print(
-        "They run Claude Code on its own, on your Claude plan: they use some of its usage, "
-        "and what the agent thinks over in them goes to Anthropic."
-    )
+    if report.get("model"):
+        print(_hours_model_line(args, report["model"]))
+    cost = _state.hours_cost(report.get("hours_via", ""))
+    print(cost[0].upper() + cost[1:] + ".")
     if report["scheduler"] == "unsupported":
         print(_NO_SCHEDULER)
         return
@@ -2135,6 +2190,8 @@ def _cmd_hours(args: argparse.Namespace) -> int:
     write = bool(getattr(args, "write", False))
     if command == "keep":
         return _hours_keep(args, write=write)
+    if command == "model":
+        return _hours_set_model(args, write=write)
 
     kinds, wrong = _named_hours(list(getattr(args, "hour", []) or []))
     if wrong:
@@ -2195,6 +2252,43 @@ def _cmd_hours(args: argparse.Namespace) -> int:
         print(note)
     print()
     _hours_print(args, _hours_report(args))
+    return 0
+
+
+def _hours_set_model(args: argparse.Namespace, *, write: bool) -> int:
+    """``mnemos hours model <model-id>|auto``: the model the quiet hours run,
+    for every agent on this machine (``life.model`` in Mnemos's config), or
+    with ``auto`` none chosen, so each hour runs its memory's own. Without
+    ``--write`` it says what would change."""
+    from .authorship import clean_model_id
+
+    wanted = (args.model or "").strip()
+    if wanted.lower() == "auto":
+        wanted = ""
+    elif clean_model_id(wanted) != wanted:
+        return _refuse(f"{args.model!r} isn't a model id (one like claude-opus-5-5 or "
+                       "deepseek-v4.1-flash), or auto.")
+    was = _state.configured_hour_model()
+    said = wanted or "auto (each hour runs its memory's own model)"
+    if wanted == was:
+        print(f"Nothing would change: the hours' model is already {said}.")
+        return 0
+    change = f"the hours' model, for every agent on this machine: {said} (was {was or 'auto'})"
+    if not write:
+        print("This would change:")
+        print(f"  {change}")
+        print("This is a preview: nothing has changed. To do it, add --write.")
+        return 0
+    try:
+        _state.set_configured_hour_model(wanted)
+    except (OSError, ValueError) as exc:
+        return _refuse(f"The hours' model couldn't be changed: {exc}.")
+    print("Done:")
+    print(f"  {change}")
+    if wanted and not _state.is_claude(wanted) and not _state.hours_via():
+        print("  It isn't a Claude model, and your Claude Code has no endpoint set for it: point "
+              "Claude Code at the model's endpoint (ANTHROPIC_BASE_URL and its key, in the env "
+              "of ~/.claude/settings.json), as SETUP.md's \"Quiet hours with any model\" says.")
     return 0
 
 

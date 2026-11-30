@@ -50,7 +50,8 @@ What setup turns on, and how to turn each thing off:
   has its own switch, time and length, and its own hour and our hour stay
   offline unless you let them go online. They run your own Claude Code on its
   own, on your Claude plan, so what the agent thinks over in them goes to
-  Anthropic: its words for the hour, short excerpts of its recent memory, its
+  Anthropic (or, through the model endpoint your Claude Code is set to use, to
+  whoever serves that model): its words for the hour, short excerpts of its recent memory, its
   wake, and whatever it reads or recalls
   ([what, and how](privacy-security.md#quiet-hours)). `mnemos hours` shows
   them and changes them, one at a time. With no `claude` command they stay
@@ -77,7 +78,8 @@ Twelve tools. Local SQLite. No account, no API key, no service of its own.
 Nothing leaves your machine that you haven't been told about: a model provider,
 Gemini embeddings and the cue's judge only if you turn them on, and the quiet
 hours only once you choose them, which think over the memory through your own
-Claude Code, so what the agent reads in its hour goes to Anthropic
+Claude Code, so what the agent reads in its hour goes to Anthropic, or to
+whoever serves the model your Claude Code is set to use
 ([each one, and how to turn it off](privacy-security.md)).
 
 Mnemos runs on macOS and Linux. On Windows the memory and its tools work, and
@@ -99,7 +101,7 @@ macOS or Linux.
 | Hermes agent | Hermes Provider Mode, or the tools alone if another memory provider holds the slot | `mnemos connect hermes --write` |
 | Hermes agent installing Mnemos for itself | Hermes Sidecar Mode, leaving `memory.provider` alone | `mnemos hermes quickstart --agent-safe` |
 | Background memory maintenance | Scheduled upkeep (setup turns it on) | `mnemos daemon install --write` |
-| The agent's quiet hours, on your Claude plan | Off until you choose them, one by one, after your agent has told you about them; an app that runs Mnemos for you may turn them on | `mnemos hours` |
+| The agent's quiet hours, on your Claude plan or the endpoint your Claude Code uses | Off until you choose them, one by one, after your agent has told you about them; an app that runs Mnemos for you may turn them on | `mnemos hours` |
 
 Start with **Simple MCP Mode**. It is the product: twelve tools, and the default.
 
@@ -300,7 +302,7 @@ only Claude Code can be run walled in to its memory's tools:
 
 | Agent | Quiet hours |
 |---|---|
-| Claude Code | Mnemos runs them, walled in; each off until you turn it on (`mnemos hours`). Thoughts go to Anthropic, on your Claude plan |
+| Claude Code | Mnemos runs them, walled in; each off until you turn it on (`mnemos hours`). Thoughts go to Anthropic, on your Claude plan, or to whoever serves the model your Claude Code reaches through an endpoint |
 | Codex | Handed over in a session; Mnemos runs none: its flags leave the shell (not tested). Goes to OpenAI |
 | Grok | Handed over in a session; Mnemos runs none: its flags did not wall a run in (saw it). Goes to xAI |
 | Gemini CLI | Handed over in a session; Mnemos runs none (not tested). Goes to Google |
@@ -780,9 +782,14 @@ hours are scheduled.
 
 An hour a day that's the agent's own, half an hour for the day's work, and a
 short time each night to dream. Each runs Claude Code on its own
-(`mnemos life`), with the agent's memory, and uses your Claude plan. It runs as
-the memory's own model, the one that wrote most of it (`MNEMOS_HOUR_MODEL`
-chooses another). Nothing is asked of the agent in its own hour. The half hour
+(`mnemos life`), with the agent's memory: on your Claude plan, or through the
+model endpoint your Claude Code is set to use, on that account (SETUP.md,
+"Quiet hours with any model"). It runs as the memory's own model, of any
+maker: the one that wrote most of it, or, for a mind you named that signs with
+its name, the model it last introduced itself with, and it wakes as that name.
+`mnemos hours model <model-id> --write` chooses another for every agent on the
+machine (`life.model` in Mnemos's config; `auto` takes it out), and
+`MNEMOS_HOUR_MODEL` does for one run. Nothing is asked of the agent in its own hour. The half hour
 looks at the day's work, and skips a day with none.
 
 The dream comes after the deep upkeep, at 03:30. Upkeep links memories and

@@ -53,6 +53,133 @@ def claude_code_settings_path() -> Path:
     return Path.home() / ".claude" / "settings.json"
 
 
+# Where Claude Code finds the model it runs, when that isn't Anthropic's own
+# service: an Anthropic-compatible endpoint (Ollama, OpenRouter, LiteLLM, a
+# model maker's own), its key, and the models it serves under Claude Code's
+# names. The hour loads none of the person's Claude Code settings, and a
+# scheduled job starts with almost no environment, so these are carried to the
+# hour's claude process by name (``endpoint_env``), and nothing else is.
+ENDPOINT_ENV = (
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "API_TIMEOUT_MS",
+)
+# Of those, the keys: unset before every command the hour's shell runs
+# (``sandbox.credentials`` in its settings.json), and never written into the
+# hour's files or its record.
+ENDPOINT_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+
+
+def claude_code_user_settings(config_dir=None, environ=None) -> Path:
+    """The person's Claude Code user settings the hour would otherwise have
+    loaded: ``settings.json`` in the Claude login the hours use (``config_dir``,
+    else CLAUDE_CONFIG_DIR), else ``~/.claude/settings.json`` under the HOME
+    the hour runs with."""
+    environ = os.environ if environ is None else environ
+    named = str(config_dir or "") or (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if named:
+        return Path(named).expanduser() / "settings.json"
+    return Path.home() / ".claude" / "settings.json"
+
+
+def endpoint_env(config_dir=None, environ=None) -> dict[str, str]:
+    """The endpoint settings the hour's claude process is given
+    (``ENDPOINT_ENV``): each from the hour's own environment when it sets it,
+    else from the ``env`` block of the person's Claude Code user settings
+    (``claude_code_user_settings``). Nothing else from that file: no hook, no
+    permission, no other variable. Empty when neither sets any, as for anyone
+    whose Claude Code runs on their Claude plan. Never raises."""
+    environ = os.environ if environ is None else environ
+    try:
+        settings = json.loads(claude_code_user_settings(config_dir, environ).read_text())
+        block = settings.get("env") if isinstance(settings, dict) else None
+    except (OSError, ValueError):
+        block = None
+    block = block if isinstance(block, dict) else {}
+    found: dict[str, str] = {}
+    for name in ENDPOINT_ENV:
+        own = environ.get(name) or ""
+        if own.strip() and not (name == "ANTHROPIC_BASE_URL" and anthropic_own(own)):
+            found[name] = own
+            continue
+        value = block.get(name)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip():
+            if name == "ANTHROPIC_BASE_URL" and anthropic_own(str(value)):
+                continue
+            found[name] = str(value)
+    return found
+
+
+def anthropic_own(url: str) -> bool:
+    """Whether an ANTHROPIC_BASE_URL names Anthropic's own API, where Claude
+    Code goes when nothing points it elsewhere. The Claude desktop app sets
+    one in its sessions: it is no endpoint of the person's own, so the hours
+    still run on their Claude plan, and it never hides a gateway their Claude
+    Code settings name (``endpoint_env``)."""
+    host = endpoint_host(url).lower()
+    return host == "anthropic.com" or host.endswith(".anthropic.com")
+
+
+def custom_endpoint(url: str) -> str:
+    """The host of an endpoint of the person's own, or ``""`` for none and
+    for Anthropic's own API (``anthropic_own``)."""
+    return "" if anthropic_own(url) else endpoint_host(url)
+
+
+def endpoint_host(url: str) -> str:
+    """The host an endpoint names, and nothing else of it (never a key or a
+    path): ``https://ollama.com/v1`` is ``ollama.com``; ``""`` for none."""
+    from urllib.parse import urlsplit
+
+    url = (url or "").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url if "://" in url else "//" + url)
+        return parts.hostname or ""
+    except ValueError:
+        return ""
+
+
+def hours_via(config_dir=None, environ=None) -> str:
+    """The host of the endpoint the quiet hours reach their model through, as
+    the runner finds it (``endpoint_env``), or ``""`` when they reach Claude on
+    the person's Claude plan. What the hours are said to cost, and who sees
+    what the agent thinks over in them, is decided by this."""
+    try:
+        return custom_endpoint(endpoint_env(config_dir, environ).get("ANTHROPIC_BASE_URL", ""))
+    except Exception:
+        return ""
+
+
+# Claude Code's own names for Claude's models (``is_claude``).
+_CLAUDE_ALIASES = ("opus", "sonnet", "haiku", "fable", "opusplan", "best", "default")
+
+
+def is_claude(model: str) -> bool:
+    """Whether a model id names one of Claude's models, by its id or by Claude
+    Code's own names for them (``opus``, ``sonnet``, ...)."""
+    model = (model or "").strip().lower()
+    from ..authorship import model_line
+
+    return "claude" in model or model_line(model) in _CLAUDE_ALIASES
+
+
+def hours_cost(via: str, *, whose: str = "your", thinks: str = "the agent thinks") -> str:
+    """What the quiet hours cost and who sees what is thought over in them,
+    in words that are true either way (``via``, from ``hours_via``): on the
+    person's Claude plan, to Anthropic; or through the endpoint their Claude
+    Code uses, named by its host alone, on that account, to whoever serves
+    that model. ``whose`` is the person's ("your", "their"); ``thinks`` is
+    who thinks over it ("the agent thinks", "you think")."""
+    if via:
+        return (f"they run Claude Code on its own, through the endpoint {whose} Claude Code uses "
+                f"({via}), on that account, so they use some of its usage, and what {thinks} "
+                "over in them goes to whoever serves that model")
+    return (f"they run Claude Code on its own, on {whose} Claude plan, so they use some of its "
+            f"usage, and what {thinks} over in them goes to Anthropic")
+
+
 def is_mnemos_hook(candidate: Any, subcommand: str) -> bool:
     """Whether a hooks entry is one of Mnemos's own: a command that runs
     `mnemos hook <subcommand>`. Anyone else's hooks never are."""
@@ -389,6 +516,55 @@ def configured_minutes(kind: str) -> int | float | None:
             f"life.minutes.{kind} in Mnemos's config needs a number of minutes above zero, not {value!r}."
         )
     return int(number) if number.is_integer() else number
+
+
+def _config_file() -> Path:
+    return Path.home() / ".mnemos" / "config.json"
+
+
+def configured_hour_model() -> str:
+    """The model the person chose for the quiet hours, for every agent on the
+    machine (``life.model`` in ``~/.mnemos/config.json``, beside
+    ``life.minutes``), or ``""`` when none is chosen or the config can't be
+    read. The runner reads it after MNEMOS_HOUR_MODEL (``life.hour_mind``)."""
+    try:
+        from ..config.loader import load_config
+
+        section = load_config().get("life")
+    except Exception:
+        return ""
+    model = section.get("model") if isinstance(section, dict) else None
+    return model.strip() if isinstance(model, str) else ""
+
+
+def set_configured_hour_model(model: str) -> None:
+    """Keep ``model`` as ``life.model`` in Mnemos's config, or take it out
+    when ``model`` is ``""``, leaving everything else in the file as it is.
+    Raises ValueError, in words, when the file is there and can't be read:
+    nothing is written over it then."""
+    from ..file_security import atomic_write_text
+
+    path = _config_file()
+    config: Any = {}
+    if path.exists():
+        try:
+            config = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"{path} can't be read ({exc}), so nothing was changed") from exc
+        if not isinstance(config, dict):
+            raise ValueError(f"{path} isn't a JSON object, so nothing was changed")
+    life = config.get("life")
+    if not isinstance(life, dict):
+        life = {}
+    if model:
+        life["model"] = model
+    else:
+        life.pop("model", None)
+    if life:
+        config["life"] = life
+    else:
+        config.pop("life", None)
+    atomic_write_text(path, json.dumps(config, indent=2) + "\n")
 
 
 def _minutes(kept: dict, kind: str):

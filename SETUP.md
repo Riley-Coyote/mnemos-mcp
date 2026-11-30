@@ -160,7 +160,8 @@ That one command turns on everything setup turns on for Claude Code:
   agent tells you about each and sets up only the ones you want. Its own hour
   and our hour stay offline unless you let them go online, and a dream never
   does. They run your own Claude Code on its own, on your Claude plan, so what
-  the agent thinks over in them goes to Anthropic
+  the agent thinks over in them goes to Anthropic; or, through the model
+  endpoint your Claude Code is set to use, to whoever serves that model
   ([what, and how](docs/privacy-security.md#quiet-hours)). With no `claude`
   command they stay off.
 
@@ -295,7 +296,9 @@ minutes over its memory (03:30). Each runs your own Claude Code on its own,
 with the agent's memory, on your Claude plan, so what the agent thinks over in
 it goes to Anthropic: its words for the hour, short excerpts of its recent
 memory, its wake, and whatever it reads or recalls
-([more](docs/privacy-security.md#quiet-hours)).
+([more](docs/privacy-security.md#quiet-hours)). With any other model your
+Claude Code reaches, it goes to whoever serves that model instead
+([Quiet hours with any model](#quiet-hours-with-any-model)).
 
 Setup turns none of them on and asks nothing. They're off until you choose
 them, one at a time. In Claude Code, and inside Hermes, the agent walks you
@@ -321,6 +324,47 @@ are in [hermes-plugin/README.md](hermes-plugin/README.md).
 They need the `claude` command. Its location, and Mnemos's, are written into
 the jobs when you install them, because a background job doesn't get your
 shell's PATH.
+
+### Quiet hours with any model
+
+The hours run through Claude Code, and Claude Code can run a model that isn't
+Claude through an Anthropic-compatible endpoint: Ollama (0.14 or later),
+OpenRouter, LiteLLM, or a model maker's own (DeepSeek, Moonshot, z.ai). Each
+hour runs as its memory's own model, whoever made it; for a mind you named
+that signs with its name, it runs the model that mind last introduced itself
+with, and wakes as its name.
+
+1. Point Claude Code at the model's endpoint, in the `env` block of
+   `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`):
+
+   ```json
+   {
+     "env": {
+       "ANTHROPIC_BASE_URL": "https://ollama.com",
+       "ANTHROPIC_AUTH_TOKEN": "your key"
+     }
+   }
+   ```
+
+   The hours load none of your other Claude Code settings; from this file they
+   take only these variables (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
+   `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, the `ANTHROPIC_DEFAULT_*_MODEL`
+   names, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_CUSTOM_HEADERS`,
+   `API_TIMEOUT_MS`). Put them here rather than in your shell's profile: a
+   scheduled hour doesn't start from your shell. The key is never written into
+   an hour's files or its record, and the hour's shell can't see it.
+2. Optionally, choose the model the hours run, for every agent on this
+   machine: `mnemos hours model <model-id> --write` (`mnemos hours model auto
+   --write` goes back to each memory's own). `mnemos hours` shows the model,
+   and the endpoint by its host.
+3. Check it: `mnemos life --hour mine --dry-run` prints the model, who the hour
+   is, and the endpoint's host.
+
+Then what the agent thinks over in its hours goes to whoever serves that model,
+and they spend that account's usage, not your Claude plan's. Anthropic doesn't
+officially support non-Claude models through Claude Code; in practice it
+works. The hours stay walled in the same way, because the wall is Claude
+Code's own flags, whatever the model.
 
 ---
 

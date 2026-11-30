@@ -711,20 +711,10 @@ def test_the_hour_is_its_memorys_own_model(db, home, tmp_path):
     assert argv[argv.index('--model') + 1] == 'claude-sonnet-5-5'
 
 
-def test_a_memory_of_another_kind_of_model_has_no_hour(db, home, tmp_path):
-    signed_work(db, 'gpt-6-sol')
-
-    record = run(db)
-
-    assert record['status'] == 'skipped'
-    assert 'run Claude' in record['reason'] and 'gpt-6-sol' in record['reason']
-    assert not (tmp_path / 'fake.json').exists()
-
-
 def test_a_memory_with_nothing_signed_wakes_the_default(db):
     from mnemos import life
 
-    assert life.hour_model(db, SCOPE) == (life.HOUR_MODEL, '')
+    assert life.hour_mind(db, SCOPE) == (life.HOUR_MODEL, life.HOUR_MODEL)
 
 
 def test_the_person_chooses_the_hours_model(db, monkeypatch):
@@ -732,5 +722,5 @@ def test_the_person_chooses_the_hours_model(db, monkeypatch):
     signed_work(db, 'claude-opus-5-5')
     monkeypatch.setenv('MNEMOS_HOUR_MODEL', 'claude-sonnet-5-5')
 
-    assert life.hour_model(db, SCOPE) == ('claude-sonnet-5-5', '')
+    assert life.hour_mind(db, SCOPE) == ('claude-sonnet-5-5', 'claude-sonnet-5-5')
 
