@@ -298,8 +298,8 @@ def register_simple_tools(server: Server) -> None:
 
         Args:
             text: The note, in your own words.
-            signed_as: Your exact model id, as your system prompt gives it, or
-                the name the human gave you.
+            signed_as: The name the human gave you, if they gave you one, else
+                your exact model id, as your system prompt gives it.
         """
 
         return _output(_get_runtime().handoff(
@@ -337,8 +337,8 @@ def register_simple_tools(server: Server) -> None:
 
         Args:
             text: The entry, in your own words. Empty to read the journal.
-            signed_as: Your exact model id, as your system prompt gives it, or
-                the name the human gave you.
+            signed_as: The name the human gave you, if they gave you one, else
+                your exact model id, as your system prompt gives it.
             mood: Optional, in your own words. Nothing computes one for you.
             day: When reading, a date as YYYY-MM-DD: every entry of that day,
                 by this machine's clock, as the person's page shows them.
@@ -388,8 +388,8 @@ def register_simple_tools(server: Server) -> None:
         Args:
             text: The note, in your own words.
             kind: made, noticed, worried, disagree, question or pickup.
-            signed_as: Your exact model id, as your system prompt gives it, or
-                the name the human gave you.
+            signed_as: The name the human gave you, if they gave you one, else
+                your exact model id, as your system prompt gives it.
             in_reply_to: The id of a note this one answers, such as a reply of
                 theirs. Optional.
         """
@@ -464,8 +464,8 @@ def register_simple_tools(server: Server) -> None:
                 "I should check the live page before claiming a fix works"
                 is what it meant. Leave it out rather than padding it; your
                 memory will ask you later if it needs one.
-            signed_as: Your exact model id, as your system prompt gives it, or
-                the name the human gave you.
+            signed_as: The name the human gave you, if they gave you one, else
+                your exact model id, as your system prompt gives it.
             shared: True to save only to the separate shared memory, readable
                 by every agent on this machine. Signed with your agent and model.
                 Shared memories cannot be standing and ask no questions.
@@ -591,8 +591,8 @@ def register_simple_tools(server: Server) -> None:
                 correction usually fixes a detail, not the meaning. The
                 result shows what was kept, so you can give a new one if it
                 no longer holds.
-            signed_as: Your exact model id, as your system prompt gives it, or
-                the name the human gave you.
+            signed_as: The name the human gave you, if they gave you one, else
+                your exact model id, as your system prompt gives it.
         """
 
         return _output(_get_runtime().correct(
@@ -665,8 +665,8 @@ def register_simple_tools(server: Server) -> None:
             target_id: The memory id the question gave, among the ids for the memory tools.
             text: Your reflection. One or two honest sentences, not a summary.
             verdict: Your decision, from the list above for this question.
-            signed_as: Your exact model id, as your system prompt gives it, or
-                the name the human gave you.
+            signed_as: The name the human gave you, if they gave you one, else
+                your exact model id, as your system prompt gives it.
         """
 
         return _output(_get_runtime().reflect(
@@ -689,12 +689,13 @@ def register_simple_tools(server: Server) -> None:
 
         Call at the start of a session with agent_model set to your exact
         model id, as your system prompt gives it, and again whenever your
-        model changes. If the human gave you a name of your own, pass it as
-        agent_name, and as agent_model and signed_as too: the name outlives
-        the model, and your memories signed with it are yours. What you write
-        in this session is signed with agent_model unless the write carries
-        its own signed_as, which comes first. It signs only this session's writes, never another
-        session's. An explicit MNEMOS_AGENT_MODEL environment setting takes
+        model changes. If the human gave you a name of your own, also pass it
+        as agent_name, and sign your writes with it (signed_as): the name
+        outlives the model, and your memories signed with it are yours.
+        agent_model stays your model id either way. What you write in this
+        session is signed with that name, else agent_model, unless the write
+        carries its own signed_as, which comes first. It signs only this
+        session's writes, never another session's. An explicit MNEMOS_AGENT_MODEL environment setting takes
         precedence over this declaration, and the declaration over what the
         harness records (Claude Code records the model).
         """

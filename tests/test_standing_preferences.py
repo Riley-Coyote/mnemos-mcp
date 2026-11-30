@@ -360,7 +360,7 @@ def test_the_tool_descriptions_carry_the_mark_and_the_instructions_do_not():
     # system prompt gives it" to the signed_as descriptions. Advanced mode adds
     # 156 characters to these, so they can grow by two at most: its
     # instructions must fit in 2,048 too.)
-    assert len(SERVER_INSTRUCTIONS) == 1888
+    assert len(SERVER_INSTRUCTIONS) == 1890
     assert re.search(r"\bstanding\b", SERVER_INSTRUCTIONS, re.IGNORECASE) is None
 
 

@@ -27,7 +27,9 @@ from pathlib import Path
 from typing import Any
 
 from .authorship import (
+    addressed_to,
     clean_model_id,
+    declared_names,
     display_name,
     harness_session,
     in_claude_code,
@@ -4000,6 +4002,7 @@ class MnemosRuntime:
         if not resident:
             self._set_meta("ideas_noticed_at", now.isoformat())
             return 0
+        names = self._names()
         try:
             import numpy as np
         except ImportError:
@@ -4011,7 +4014,7 @@ class MnemosRuntime:
             "AND trim(impact) != '' AND standing = 0 AND created_at >= ? "
             "ORDER BY created_at DESC",
             (*scope_values, (now - timedelta(days=_IDEA_WINDOW_DAYS)).isoformat()),
-        ).fetchall() if same_mind(row["author_model"], resident)
+        ).fetchall() if same_mind(row["author_model"], resident, names)
             and not {"lesson", "distilled"}.intersection(json.loads(row["tags"]))]
         if np is None:
             candidates = candidates[:_IDEA_PURE_PYTHON_CAP]
@@ -4113,7 +4116,7 @@ class MnemosRuntime:
                 continue
             if self._store.enqueue_reflection(
                 "belief", row["id"], prompt, **scope,
-                expires_in_days=_IDEA_EXPIRES_DAYS, for_model=model_line(resident),
+                expires_in_days=_IDEA_EXPIRES_DAYS, for_model=model_line(resident, names),
             ) is not None:
                 enqueued = 1
                 break
@@ -4200,7 +4203,7 @@ class MnemosRuntime:
                         "WHERE id = ? AND answered_at IS NULL",
                         (prompt, now.isoformat(),
                          (now + timedelta(days=_REAFFIRM_AFTER_DAYS)).isoformat(),
-                         model_line(belief.author_model), waiting["id"]),
+                         model_line(belief.author_model, self._names()), waiting["id"]),
                     )
                 return 1
             if target in already:
@@ -4219,7 +4222,7 @@ class MnemosRuntime:
                 person_id=self.scope.person_id,
                 project_scope=self.scope.project_scope,
                 expires_in_days=_REAFFIRM_AFTER_DAYS,
-                for_model=model_line(belief.author_model),
+                for_model=model_line(belief.author_model, self._names()),
             ):
                 return 1
         return 0
@@ -4233,6 +4236,7 @@ class MnemosRuntime:
             project_scope=self.scope.project_scope,
             limit=limit,
             reader_model=self.author_model(""),
+            names=self._names(),
         )
 
     @_notice_when_older
@@ -4309,7 +4313,8 @@ class MnemosRuntime:
                 f"Nothing was changed: this question is for {line_name(addressed)}, and your answer "
                 "isn't signed. Pass signed_as with your exact model id."
             )
-        if addressed and author and model_line(author) != addressed:
+        names = self._names()
+        if addressed and author and not addressed_to(addressed, author, names):
             return f"This question is for {line_name(addressed)}, not you. Nothing was changed."
         if kind == "reaffirm":
             marker = _BELIEF_MARKER.search(ask.get("prompt") or "")
@@ -4320,7 +4325,7 @@ class MnemosRuntime:
                     "answer isn't signed. Pass signed_as with your exact model id."
                 )
             if (belief is not None and belief.author_model and author
-                    and not same_mind(author, belief.author_model)):
+                    and not same_mind(author, belief.author_model, names)):
                 return (
                     f"This belief is {display_name(belief.author_model)}'s to keep or retire, "
                     "not yours. Nothing was changed."
@@ -4950,11 +4955,14 @@ class MnemosRuntime:
 
         Resolved on every write, because the human can switch models in the
         middle of a session: the model the agent signed the write as, the
-        operator's MNEMOS_AGENT_MODEL, the model this session last introduced
-        itself as, then the harness transcript. Never a guess.
+        operator's MNEMOS_AGENT_MODEL, the name this session last introduced
+        itself with, else the model it introduced itself as, then the harness
+        transcript. Never a guess. The name comes before the model because it
+        outlives it; a write that forgets ``signed_as`` is still the mind's.
         """
 
-        return resolve_author_model(self._session_introduction(), signed_as=signed_as)
+        model, name = self.session_identity()
+        return resolve_author_model(clean_model_id(name) or model, signed_as=signed_as)
 
     def _workdir(self) -> str:
         """The folder this session works in: the one its host named, else this
@@ -4995,6 +5003,21 @@ class MnemosRuntime:
         """The model this session last introduced itself as, or ``""``."""
 
         return self.session_identity()[0]
+
+    def _names(self) -> dict[str, str]:
+        """This scope's given name as ``same_mind`` reads it
+        (``authorship.declared_names``), or ``{}``. Never fails, and never
+        opens a store that isn't open."""
+
+        if self._store is None:
+            return {}
+        try:
+            return declared_names(
+                " ".join((self._store.get_meta(self._meta_key("agent_name"), "") or "").split()),
+                self._store.get_meta(self._meta_key("agent_name_model"), "") or "",
+            )
+        except Exception:
+            return {}
 
     def _traced_read(self, *ids: Any) -> None:
         """Note ids the tool call under way showed or returned."""
@@ -5103,7 +5126,10 @@ class MnemosRuntime:
         """Record the agent's self-declared model so maintenance stays kin.
 
         The declaration also signs what this session writes, when a write
-        doesn't carry its own ``signed_as``. It is this session's alone: kept
+        doesn't carry its own ``signed_as``: with the name, when one is given,
+        else the model (``author_model``). The model is kept either way, in
+        the session's record and the store's ``agent_model``, since the name
+        doesn't say which model runs. It is this session's alone: kept
         under the harness session's id when there is one (and in this process
         either way), never as a signature for other sessions.
         """
@@ -5538,7 +5564,7 @@ class MnemosRuntime:
         ]
         not_yours = False
         for entry in entries:
-            label, whose = whose_handoff(_signed_row(entry), reader, session)
+            label, whose = whose_handoff(_signed_row(entry), reader, session, self._names())
             not_yours = not_yours or whose != "own"
             lines += [
                 "",
@@ -5717,7 +5743,8 @@ class MnemosRuntime:
             if not note:
                 return self._recall_journal_or_note(note_id)
             if note.get("entry_kind") == "handoff":
-                label, whose = whose_handoff(note, self.author_model(), self._note_session())
+                label, whose = whose_handoff(
+                    note, self.author_model(), self._note_session(), self._names())
                 lines = [f"{label}:", note["content"]]
                 if whose != "own":
                     lines.append(COLLEAGUE_LINE)
@@ -5788,7 +5815,7 @@ class MnemosRuntime:
         reader, session = self.author_model(), harness_session()
         entry = self._store.get_journal_entry(entry_id, **scope)
         if entry is not None:
-            label, whose = whose_handoff(_signed_row(entry), reader, session)
+            label, whose = whose_handoff(_signed_row(entry), reader, session, self._names())
             lines = [f"Journal entry ({entry['written']}), {label}:", entry["text"]]
             if entry["mood"]:
                 lines.append(f"Mood: {entry['mood']}")
@@ -5803,7 +5830,7 @@ class MnemosRuntime:
             if note["in_reply_to"]:
                 lines.append(f"It answers note {note['in_reply_to']}.")
             return "\n".join(lines)
-        label, whose = whose_handoff(_signed_row(note), reader, session)
+        label, whose = whose_handoff(_signed_row(note), reader, session, self._names())
         lines = [f"Note to the person ({note['kind']}), {label}:", note["text"]]
         if whose != "own":
             lines.append(COLLEAGUE_LINE)
@@ -6372,12 +6399,13 @@ class MnemosRuntime:
         reader, session = (
             (self.author_model(), self._note_session()) if handoffs or journal else ("", "")
         )
+        names = self._names() if handoffs or journal else {}
         if handoffs:
             lines.extend(["", "Handoffs:"])
-            lines.extend(_format_handoff(result, reader, session, query) for result in handoffs)
+            lines.extend(_format_handoff(result, reader, session, query, names) for result in handoffs)
         if journal:
             lines.extend(["", "Journal:"])
-            lines.extend(_format_journal(result, reader, session, query) for result in journal)
+            lines.extend(_format_journal(result, reader, session, query, names) for result in journal)
         if notes:
             lines.extend(["", "Notes:"])
             lines.extend(_format_note(result, query) for result in notes)
@@ -7176,7 +7204,7 @@ class MnemosRuntime:
                 f"Nothing was changed: this belief is {display_name(belief.author_model)}'s, and your "
                 "correction isn't signed. Pass signed_as with your exact model id."
             )
-        if belief.author_model and not same_mind(author, belief.author_model):
+        if belief.author_model and not same_mind(author, belief.author_model, self._names()):
             return (
                 f"This belief is {display_name(belief.author_model)}'s to keep, retire or rewrite, "
                 "not yours. Nothing was changed."
@@ -8761,12 +8789,14 @@ def _kept(engram: Any) -> str:
     return f"; kept {day}" if day else ""
 
 
-def _format_handoff(result: Any, reader: str, session: str, query: str = "") -> str:
+def _format_handoff(
+    result: Any, reader: str, session: str, query: str = "", names: dict[str, str] | None = None,
+) -> str:
     """A handoff recall found: its own words, whether it is still in use,
     when it was left, and whose it is to this reader (as the packet says it:
     yours, a colleague's, or unsigned)."""
     note = result.note or {}
-    label, _whose = whose_handoff(note, reader, session)
+    label, _whose = whose_handoff(note, reader, session, names)
     retired = handoff_retirement(note)
     if retired == "superseded":
         # Its session's newest, yet replaced: the one that replaced it is gone.
@@ -8930,11 +8960,13 @@ def _signed_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _format_journal(result: Any, reader: str, session: str, query: str = "") -> str:
+def _format_journal(
+    result: Any, reader: str, session: str, query: str = "", names: dict[str, str] | None = None,
+) -> str:
     """A journal entry recall found, marked as journal: its own words, when and
     how it was written, and whose it is to this reader (as a handoff says it)."""
     entry = result.note or {}
-    label, _whose = whose_handoff(_signed_row(entry), reader, session)
+    label, _whose = whose_handoff(_signed_row(entry), reader, session, names)
     return (
         f"- {how_found(result)} {_row_words(entry.get('content') or '', query)}\n"
         f"  id={entry.get('id')} kind=journal; written {_local_day(entry.get('created_at'))} "
