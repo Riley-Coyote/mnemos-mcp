@@ -99,13 +99,31 @@ def endpoint_env(config_dir=None, environ=None) -> dict[str, str]:
     found: dict[str, str] = {}
     for name in ENDPOINT_ENV:
         own = environ.get(name) or ""
-        if own.strip():
+        if own.strip() and not (name == "ANTHROPIC_BASE_URL" and anthropic_own(own)):
             found[name] = own
             continue
         value = block.get(name)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip():
+            if name == "ANTHROPIC_BASE_URL" and anthropic_own(str(value)):
+                continue
             found[name] = str(value)
     return found
+
+
+def anthropic_own(url: str) -> bool:
+    """Whether an ANTHROPIC_BASE_URL names Anthropic's own API, where Claude
+    Code goes when nothing points it elsewhere. The Claude desktop app sets
+    one in its sessions: it is no endpoint of the person's own, so the hours
+    still run on their Claude plan, and it never hides a gateway their Claude
+    Code settings name (``endpoint_env``)."""
+    host = endpoint_host(url).lower()
+    return host == "anthropic.com" or host.endswith(".anthropic.com")
+
+
+def custom_endpoint(url: str) -> str:
+    """The host of an endpoint of the person's own, or ``""`` for none and
+    for Anthropic's own API (``anthropic_own``)."""
+    return "" if anthropic_own(url) else endpoint_host(url)
 
 
 def endpoint_host(url: str) -> str:
@@ -129,7 +147,7 @@ def hours_via(config_dir=None, environ=None) -> str:
     the person's Claude plan. What the hours are said to cost, and who sees
     what the agent thinks over in them, is decided by this."""
     try:
-        return endpoint_host(endpoint_env(config_dir, environ).get("ANTHROPIC_BASE_URL", ""))
+        return custom_endpoint(endpoint_env(config_dir, environ).get("ANTHROPIC_BASE_URL", ""))
     except Exception:
         return ""
 

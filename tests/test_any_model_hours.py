@@ -331,3 +331,42 @@ def test_the_first_sessions_words_follow_the_endpoint(db, home):
     assert 'through the endpoint their Claude Code uses (localhost)' in told
     assert 'whoever serves that model' in told
     assert 'Anthropic' not in told and KEY not in told
+
+
+ANTHROPIC_OWN = 'https://api.anthropic.com'
+
+
+def test_anthropics_own_address_is_not_an_endpoint_of_the_persons_own(monkeypatch):
+    """The Claude desktop app sets ANTHROPIC_BASE_URL to Anthropic's own API
+    in its sessions. That is where Claude Code goes anyway: the hours still
+    run on the person's Claude plan, so the words say so, and a model that
+    isn't Claude's still gets the line saying it needs its endpoint."""
+    from mnemos.life import UNREACHED, _unreached
+    from mnemos.setup import state
+
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', ANTHROPIC_OWN)
+
+    assert state.hours_via() == ''
+    assert 'ANTHROPIC_BASE_URL' not in state.endpoint_env()
+    assert 'Claude plan' in state.hours_cost(state.hours_via())
+    assert _unreached('deepseek-v4.1-flash', {'ANTHROPIC_BASE_URL': ANTHROPIC_OWN}) == UNREACHED
+    assert _unreached('claude-opus-5-5', {'ANTHROPIC_BASE_URL': ANTHROPIC_OWN}) == ''
+    assert _unreached('deepseek-v4.1-flash', {'ANTHROPIC_BASE_URL': 'https://ollama.com'}) == ''
+
+
+def test_anthropics_own_address_doesnt_hide_the_gateway_in_claude_codes_settings(
+        db, home, tmp_path, monkeypatch):
+    """Run from a desktop session, the environment names Anthropic's own API
+    while the person's Claude Code settings name their gateway: the gateway
+    is the one the hour reaches its model through, and the one it's named by."""
+    from mnemos.setup import state
+
+    rowan(db, monkeypatch)
+    user_settings(home, {'ANTHROPIC_BASE_URL': 'https://ollama.com', 'ANTHROPIC_AUTH_TOKEN': KEY})
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', ANTHROPIC_OWN)
+
+    assert state.hours_via() == 'ollama.com'
+    record = run(db)
+
+    assert record['status'] == 'done', record['reason']
+    assert log(tmp_path)['env_endpoint']['ANTHROPIC_BASE_URL'] == 'https://ollama.com'

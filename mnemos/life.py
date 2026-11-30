@@ -53,7 +53,7 @@ from .core.engram import _gen_ulid
 from .cue import local_day
 from .setup import state
 from .setup.state import (
-    DEFAULT_MINUTES, ENDPOINT_KEYS, HOUR_KINDS, ONLINE_KINDS, endpoint_env, endpoint_host, hours_dir,
+    DEFAULT_MINUTES, ENDPOINT_KEYS, HOUR_KINDS, ONLINE_KINDS, custom_endpoint, endpoint_env, hours_dir,
     is_claude,
 )
 from .simple_scope import named_in_the_environment, resolve_scope
@@ -368,7 +368,7 @@ def hour_mind(path, scope, *, config_dir=None, environ=None) -> tuple[str, str]:
 def _unreached(engine, env) -> str:
     """The line a failed hour adds when its model isn't Claude and no endpoint
     reached it (``UNREACHED``), else ``""``."""
-    if is_claude(engine) or (env.get("ANTHROPIC_BASE_URL") or "").strip():
+    if is_claude(engine) or custom_endpoint(env.get("ANTHROPIC_BASE_URL", "")):
         return ""
     return UNREACHED
 
@@ -1257,7 +1257,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
         mcp, settings, cmd = _files_and_command(kind, "dry-run", folder, store, scope, claude_bin, mnemos_bin,
                                                 model, online, env)
         named, _allowed = hour_tools(kind, online)
-        via = endpoint_host(env.get("ANTHROPIC_BASE_URL", ""))
+        via = custom_endpoint(env.get("ANTHROPIC_BASE_URL", ""))
         print(f"Dry run · {kind} hour · nothing will run", file=out)
         print(f"Model: {model}", file=out)
         if identity != model:
