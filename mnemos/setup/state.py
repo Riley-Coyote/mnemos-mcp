@@ -64,10 +64,11 @@ ENDPOINT_ENV = (
     "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "API_TIMEOUT_MS",
 )
-# Of those, the keys: unset before every command the hour's shell runs
+# Of those, the ones that can carry a credential (a gateway may send its key
+# in a custom header): unset before every command the hour's shell runs
 # (``sandbox.credentials`` in its settings.json), and never written into the
 # hour's files or its record.
-ENDPOINT_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+ENDPOINT_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS")
 
 
 def claude_code_user_settings(config_dir=None, environ=None) -> Path:
