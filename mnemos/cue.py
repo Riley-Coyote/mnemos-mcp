@@ -390,6 +390,10 @@ def text_key(text: str) -> str:
 # ── Never twice in a session ──
 
 
+# What the Stop hook can settle for a session (``SeenFile.record``'s ``keep``).
+KEEP_STATES = ("kept", "reminded")
+
+
 class SeenFile:
     """What one session has been shown, for one scope: the ids and words the
     briefing showed and the cue offered, and the cue's offers counted; and
@@ -398,7 +402,9 @@ class SeenFile:
     (``words_because``), how many of them it answered with nothing
     (``silences``) and how many it could not answer (``failures``, counted by
     kind in ``failure_kinds``, the last one's kept, and when the last
-    ``FAILURE_TIMES_KEPT`` of each kind happened in ``failure_times``).
+    ``FAILURE_TIMES_KEPT`` of each kind happened in ``failure_times``); and
+    what the Stop hook settled for the session (``keep``: "kept" once it saw
+    the session write to memory, "reminded" once it asked; ``mnemos.stop``).
 
     One small JSON file per session under ``~/.mnemos/run`` (0600, the folder
     0700), replaced whole on every write. The session is Claude Code's session
@@ -415,7 +421,8 @@ class SeenFile:
     def read(self) -> dict[str, Any]:
         empty = {"shown": [], "texts": [], "offered": 0, "offers": [], "answers": {},
                  "silences": 0, "failures": 0, "last_failure": None,
-                 "failure_kinds": {}, "failure_times": {}, "words_because": {}, "short": 0}
+                 "failure_kinds": {}, "failure_times": {}, "words_because": {}, "short": 0,
+                 "keep": ""}
         if not self.session:
             return empty
         try:
@@ -439,6 +446,7 @@ class SeenFile:
             "failure_times": _times_of(data.get("failure_times")),
             "words_because": _counts_of(data.get("words_because")),
             "short": _count_of(data.get("short")),
+            "keep": data.get("keep") if data.get("keep") in KEEP_STATES else "",
         }
 
     def record(
@@ -451,6 +459,7 @@ class SeenFile:
         failure: str | None = None,
         because: str | None = None,
         short: bool = False,
+        keep: str | None = None,
     ) -> None:
         """Add what was just shown. An offer (the cue's) is also counted.
 
@@ -460,7 +469,9 @@ class SeenFile:
         ``failure`` is the kind of failure that kept the cue from answering one
         (``timeout``, ``busy``, ``error (<Name>)``, or its judge's); a failure
         is not a silence. ``short`` counts a message under ``CUE_MIN_WORDS``,
-        which the cue doesn't look at: neither a silence nor a failure."""
+        which the cue doesn't look at: neither a silence nor a failure.
+        ``keep`` is what the Stop hook settled (``KEEP_STATES``); once set it
+        stays."""
         if not self.session:
             return
         folder = ensure_run_dir()
@@ -474,6 +485,7 @@ class SeenFile:
         kinds, words_because = dict(data["failure_kinds"]), dict(data["words_because"])
         times = dict(data["failure_times"])
         too_short = data["short"] + (1 if short else 0)
+        settled = data["keep"] or (keep if keep in KEEP_STATES else "")
         if offer is not None:
             offers = [*offers, dict(offer)][-OFFERS_KEPT:]
             offered += len(offer.get("ids") or [])
@@ -507,6 +519,7 @@ class SeenFile:
             "failure_times": times,
             "words_because": words_because,
             "short": too_short,
+            "keep": settled,
             "updated": datetime.now(timezone.utc).isoformat(),
         })
         sweep(folder)

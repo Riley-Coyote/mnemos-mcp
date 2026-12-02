@@ -120,7 +120,7 @@ def touched(launchd) -> set[str]:
 def test_settings_are_given_each_hour_as_it_is(launchd, claude, store):
     with serving() as server:
         hours = life(server)["quietHours"]
-    assert hours == {"where": "here", "cant": None, "hours": {
+    assert hours == {"where": "here", "cant": None, "via": "", "hours": {
         "mine": {"on": False, "at": "08:00", "minutes": 60, "online": False},
         "ours": {"on": False, "at": "19:00", "minutes": 30, "online": False},
         "dream": {"on": False, "at": "03:30", "minutes": 20, "online": False},

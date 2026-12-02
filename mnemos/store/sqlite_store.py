@@ -4869,8 +4869,12 @@ class EngramStore:
         limit: int = 2,
         reader_model: str = "",
         max_surfacings: int | None = None,
+        names: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Unanswered reflections worth showing, oldest and least-shown first.
+
+        ``names`` is the store's given name (``authorship.declared_names``): a
+        question for a mind's line reaches it when it reads as its name.
 
         One shown ``MAX_SURFACINGS`` times unanswered is no longer shown: a
         session that let it pass three times has answered. ``max_surfacings``
@@ -4889,10 +4893,12 @@ class EngramStore:
           answers "the memory is no longer there" — so surfacing one spends the
           agent's turn to reach nothing.
         """
-        from ..authorship import model_line
+        from ..authorship import addressed_to
 
-        model_clause = "AND (q.for_model = '' OR q.for_model = ?)" if reader_model else "AND q.for_model = ''"
-        model_params = (model_line(reader_model),) if reader_model else ()
+        # Whom a question is for is decided here rather than in SQL: a line kept
+        # before every maker's versions were one mind (``gpt-5``) is read as
+        # one again (``addressed_to``).
+        model_clause = "" if reader_model else "AND q.for_model = ''"
         retired = ", ".join("?" for _ in RETIRED_REFLECTION_KINDS)
         conn = self._get_conn()
         now = datetime.now(timezone.utc).isoformat()
@@ -4913,15 +4919,18 @@ class EngramStore:
               AND q.kind NOT IN ({retired})
               {model_clause}
             ORDER BY q.surfaced_count ASC, q.created_at ASC
-            LIMIT ?
             """,
             (agent_id, person_id, project_scope,
              self.MAX_SURFACINGS if max_surfacings is None else max_surfacings, now,
-             *RETIRED_REFLECTION_KINDS, *model_params, limit),
+             *RETIRED_REFLECTION_KINDS),
         ).fetchall()
 
         items = []
         for row in rows:
+            if len(items) >= limit:
+                break
+            if row["for_model"] and not addressed_to(row["for_model"], reader_model, names):
+                continue
             item = dict(row)
             item["excerpt"] = " ".join((item.pop("live_content") or "").split())[:160]
             items.append(item)

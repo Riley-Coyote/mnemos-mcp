@@ -288,8 +288,9 @@ def _same_store(found: tuple[str | None, str | None], agent_id: str, db_path: st
 
 
 def has_hook(harness: table.Harness, kind: str, agent_id: str, db_path: str) -> bool:
-    """Whether a Mnemos hook of this kind ("wake" or "cue") is installed for
-    exactly this memory. A hook for another agent's memory does not count."""
+    """Whether a Mnemos hook of this kind ("wake", "cue" or "keep") is
+    installed for exactly this memory. A hook for another agent's memory does
+    not count."""
     if harness.key == "openclaw":
         if kind != "wake":
             return False
@@ -299,10 +300,13 @@ def has_hook(harness: table.Harness, kind: str, agent_id: str, db_path: str) -> 
         except OSError:
             return False
         return db_path in text or str(Path(db_path).expanduser()) in text
-    event = harness.wake_event if kind == "wake" else harness.cue_event
+    event, subcommand = {
+        "wake": (harness.wake_event, "session-start"),
+        "cue": (harness.cue_event, "prompt"),
+        "keep": (harness.stop_event, "stop"),
+    }[kind]
     if not event:
         return False
-    subcommand = "session-start" if kind == "wake" else "prompt"
     return any(
         _same_store(found, agent_id, db_path)
         for found in hook_scope(_hook_commands(harness, event, subcommand))
@@ -321,6 +325,7 @@ class Found:
     servers: list[Server] = field(default_factory=list)
     wake: bool | None = None
     cue: bool | None = None
+    keep: bool | None = None
     hermes_provider: str = ""
     hermes_elsewhere: bool = False  # Mnemos holds Hermes' slot, for another memory
 
@@ -333,6 +338,8 @@ def find(harness: table.Harness, agent_id: str, db_path: str) -> Verdict:
         found.wake = has_hook(harness, "wake", agent_id, db_path)
     if harness.cue_event:
         found.cue = has_hook(harness, "cue", agent_id, db_path)
+    if harness.stop_event:
+        found.keep = has_hook(harness, "keep", agent_id, db_path)
     if harness.key == "hermes":
         from ..integrations.hermes.installer import _holds_mnemos_plugin, _read_active_provider, provider_plugin_dirs
         from ..integrations.hermes.scope import HermesMnemosConfig
@@ -430,6 +437,7 @@ def existing_scope(harness: table.Harness) -> tuple[str | None, str | None] | No
             return kept.agent_id, kept.db_path
     for event, subcommand in (
         (harness.wake_event, "session-start"), (harness.cue_event, "prompt"),
+        (harness.stop_event, "stop"),
     ):
         if not event or harness.key == "openclaw":
             continue
@@ -454,6 +462,9 @@ class Status:
     wake: str  # "set", "missing", "cannot"
     cue: str
     upkeep: bool
+    # The keep reminder (``mnemos hook stop``): "set", "missing", or "cannot"
+    # where the harness has no Stop hook Mnemos uses.
+    keep: str = "cannot"
     borrowed: Server | None = None
     provider: str = ""  # Hermes: who holds the memory-provider slot
 
@@ -494,6 +505,7 @@ def status(harness: table.Harness, agent_id: str, db_path: str) -> Status:
         wake=kind(harness.wake, harness.wake_event or ("provider" if harness.key == "hermes" else None), found.wake),
         cue=kind(harness.cue, harness.cue_event or ("provider" if harness.key == "hermes" else None), found.cue),
         upkeep=state.upkeep_on(agent_id),
+        keep="cannot" if not harness.stop_event else ("set" if found.keep else "missing"),
         borrowed=verdict.borrowed_server,
         provider=found.hermes_provider,
     )

@@ -10,9 +10,12 @@ Mnemos it runs local passes only.
 The quiet hours (``HOUR_JOBS``, mnemos/life.py) are scheduled only when the
 person chooses them, one by one (``mnemos hours``, or the page's Settings), or
 all three with ``mnemos daemon install --hours``. Setup schedules none. They
-run the person's own Claude Code on its own, on their Claude plan, so what
-the agent thinks over in them goes to Anthropic (docs/privacy-security.md,
-"Quiet Hours").
+run the person's own Claude Code on its own: on their Claude plan, so what the
+agent thinks over in them goes to Anthropic, or through the model endpoint
+their Claude Code is set to use, so it goes to whoever serves that model
+(docs/privacy-security.md, "Quiet Hours"). A job's environment carries no
+endpoint or key: the runner reads them when the hour starts
+(``state.endpoint_env``).
 
 Two jobs an earlier install scheduled are retired, and installing or
 uninstalling removes them (``RETIRED_JOBS``): the substrate tick and the
@@ -103,8 +106,9 @@ JOBS: tuple[SchedulerJob, ...] = (
 # work; "dream" is a short time each night, after the deep upkeep at 03:00, for
 # what in its memory needs a mind, which the runner skips when nothing waits.
 # Each runs the person's own Claude Code on its own (`claude -p`), on
-# their Claude plan, and what the agent thinks over in it goes to Anthropic,
-# so each is scheduled only when the person chooses it (`mnemos hours on`, the
+# their Claude plan or through the model endpoint their Claude Code uses, and
+# what the agent thinks over in it goes to Anthropic or whoever serves that
+# model, so each is scheduled only when the person chooses it (`mnemos hours on`, the
 # page's Settings, or all three with `mnemos daemon install --hours`, which an
 # app that runs Mnemos for people may use). Their times and lengths when the
 # person hasn't said are in state.DEFAULT_AT and state.DEFAULT_MINUTES.

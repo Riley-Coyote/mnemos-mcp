@@ -246,6 +246,80 @@ def test_new_memories_meet_older_ones_that_rhyme(db, monkeypatch, tmp_path):
     assert f"Python's plain HTTPServer serves one connection at a time. [{then}]" in prompt
 
 
+def test_a_skipped_dream_says_what_was_looked_for(db, monkeypatch, tmp_path):
+    """A user saw the dream skip three nights with "nothing new since …" while
+    30 and more memories had come in. New memories alone don't make a dream:
+    it runs on the questions waiting and on new memories that echo older ones,
+    so the skip says those were looked for, not that nothing was new."""
+    import mnemos.store.embedding_index as index
+
+    capture(db, "The harbour survey moved to Thursdays.", days_ago=30)
+    for words in ("The ferry timetable changed.", "Riley's studio faces north.",
+                  "The test server resets idle connections."):
+        capture(db, words)
+    Rhyming.near = {}
+    monkeypatch.setattr(index, "EmbeddingIndex", Rhyming)
+    record = dream(db)
+    assert record["status"] == "skipped", record
+    assert record["reason"].startswith(
+        "Nothing to dream over: no memory's question waits, and nothing kept since "), record
+    assert record["reason"].endswith(" echoes an older memory."), record
+    assert "nothing new" not in record["reason"]
+    assert "rhymes_unseen" not in record
+    assert not (tmp_path / "fake.json").exists(), "nothing ran"
+
+
+class Failing(Rhyming):
+    """An index that says it can search, and fails when it does."""
+
+    def search_candidates(self, *args, **kwargs):
+        raise RuntimeError("the vectors table is locked")
+
+
+def test_rhymes_that_couldnt_be_looked_for_say_why(db, home, monkeypatch, tmp_path):
+    """The search for rhymes swallowed every error and gave none, so a broken
+    meaning index left the dream skipping as if nothing echoed. It stays
+    fail-soft, and the hour says why."""
+    import mnemos.store.embedding_index as index
+
+    capture(db, "The harbour survey moved to Thursdays.", days_ago=30)
+    capture(db, "The ferry timetable changed.")
+    monkeypatch.setattr(index, "EmbeddingIndex", Failing)
+    record = dream(db)
+    assert record["status"] == "skipped", record
+    assert record["rhymes_unseen"] == "RuntimeError: the vectors table is locked"
+    assert record["reason"].endswith(
+        "echoes an older memory couldn't be looked for (RuntimeError: the vectors table is locked)."), record
+    assert records(home)[-1]["rhymes_unseen"] == record["rhymes_unseen"]
+
+
+class Unavailable(NoMeaning):
+    unavailable_reason = "sentence-transformers is not installed"
+
+
+def test_a_dream_without_meaning_search_says_so_and_still_runs(db, monkeypatch, tmp_path):
+    import mnemos.store.embedding_index as index
+
+    monkeypatch.setattr(index, "EmbeddingIndex", Unavailable)
+    planned = dream(db, dry_run=True, out=io.StringIO())
+    assert planned["rhymes_unseen"] == "sentence-transformers is not installed"
+    assert planned["skip"].endswith("couldn't be looked for (sentence-transformers is not installed).")
+    fading = capture(db, "The harbour survey moved to Thursdays.")
+    ask(db, "lesson", fading, "This is fading. What did it teach you?")
+    out = io.StringIO()
+    dream(db, dry_run=True, out=out)
+    assert "Rhymes couldn't be looked for: sentence-transformers is not installed" in out.getvalue()
+    record = dream(db)
+    assert record["status"] == "done", record
+    assert record["rhymes_unseen"] == "sentence-transformers is not installed"
+    assert record["waiting"]["rhymes"] == 0
+
+
+def test_an_index_that_gives_no_reason_still_says_why(db):
+    record = dream(db)
+    assert record["rhymes_unseen"] == "meaning search is off on this machine"
+
+
 # ── 2. What it can reach ──
 
 def test_a_dream_reaches_nothing_but_its_memory(db, home, tmp_path):

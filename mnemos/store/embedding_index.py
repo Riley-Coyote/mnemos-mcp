@@ -635,6 +635,72 @@ def _check_local_deps() -> bool:
         return _HAS_LOCAL
 
 
+# Why recall matches words only here (``meaning_off``).
+MEANING_NOT_INSTALLED = "not installed"
+MEANING_NOT_DOWNLOADED = "not downloaded"
+MEANING_BROKEN = "broken"
+
+
+def _model_on_this_machine(model_name: str) -> bool:
+    """Whether the local model's files are in the Hugging Face cache, as
+    ``mnemos embeddings download`` leaves them. True whenever it can't be told
+    (no Hub library to say where the cache is, a cache moved somewhere this
+    doesn't look): a model is never called missing on a guess."""
+    if os.environ.get("SENTENCE_TRANSFORMERS_HOME", "").strip():
+        return True
+    try:
+        from huggingface_hub import constants
+
+        cache = Path(constants.HF_HUB_CACHE).expanduser()
+    except Exception:
+        return True
+    snapshots = cache / ("models--" + _hub_repo(model_name).replace("/", "--")) / "snapshots"
+    try:
+        return any(snapshot.is_dir() and any(snapshot.iterdir()) for snapshot in snapshots.iterdir())
+    except OSError:
+        return False
+
+
+def meaning_off(index: Any = None) -> str:
+    """Why recall matches words only here, found without loading a model:
+    ``MEANING_NOT_INSTALLED`` (the embeddings extra is missing),
+    ``MEANING_NOT_DOWNLOADED`` (the model was never fetched),
+    ``MEANING_BROKEN`` (installed, and failing; ``mnemos doctor`` says why), or
+    ``""`` when meaning search can run, or it can't be told.
+
+    ``index`` is a process's own ``EmbeddingIndex``, when it has one: what it
+    found outranks a guess. Without one (a hook's process), only what costs
+    nothing is looked at: whether the package can be found, and the model's
+    files. Nothing is imported but the Hub's constants. Never raises: it
+    decides a line that's added to what an agent reads, and that line is
+    never worth a failure."""
+    try:
+        import importlib.util
+
+        if index is not None:
+            if not getattr(index, "available", False):
+                reason = str(getattr(index, "unavailable_reason", "") or "")
+                if "is not installed" in reason:
+                    return MEANING_NOT_INSTALLED
+                if "failed to load from this machine" in reason:
+                    return MEANING_NOT_DOWNLOADED
+                return MEANING_BROKEN
+            embedder = getattr(index, "_embedder", None)
+            if not isinstance(embedder, _LocalEmbedder) or getattr(index, "_verified", False):
+                return ""
+            return "" if _model_on_this_machine(embedder.model_name) else MEANING_NOT_DOWNLOADED
+        choice = embedding_choice()
+        if choice["provider"] == GEMINI:
+            return ""
+        if _LOCAL_CHECKED and not _HAS_LOCAL:
+            return MEANING_NOT_INSTALLED if "is not installed" in (_LOCAL_UNAVAILABLE or "") else MEANING_BROKEN
+        if not _HAS_LOCAL and importlib.util.find_spec("sentence_transformers") is None:
+            return MEANING_NOT_INSTALLED
+        return "" if _model_on_this_machine(choice["model"]) else MEANING_NOT_DOWNLOADED
+    except Exception:
+        return ""
+
+
 # torch says this once, on macOS, when sentence-transformers is imported. It
 # is about a feature Mnemos never uses, and it printed into `mnemos embeddings
 # download` as if something were wrong.

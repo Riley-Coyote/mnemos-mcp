@@ -139,10 +139,23 @@ def _isolate_mnemos_env(monkeypatch, tmp_path_factory):
         "MNEMOS_HOUR_ID",
         # A host app's budget for the one hour it runs: from a developer's
         # shell, every hour in the suite would have it.
-        "MNEMOS_HOUR_MINUTES", "MNEMOS_HOUR_TOKEN_CEILING",
+        "MNEMOS_HOUR_MINUTES", "MNEMOS_HOUR_TOKEN_CEILING", "MNEMOS_HOUR_MODEL",
+        # Where a developer's Claude Code reaches its model: a session run
+        # through a gateway or proxy would otherwise give every hour in the
+        # suite an endpoint (mnemos/life.py, ENDPOINT_ENV).
+        "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_CUSTOM_HEADERS", "API_TIMEOUT_MS",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("MNEMOS_DISABLE_DOTENV", "1")
+    # The suite reads the same with the embeddings extra and without (CI runs
+    # it both ways): while recall matches words only, the wake and an empty
+    # recall each add a line saying so, unless this is off. The processes a
+    # test starts with this environment inherit it; one that builds its own
+    # sets it there. tests/test_meaning_off_is_said.py turns it back on.
+    monkeypatch.setenv("MNEMOS_WORDS_ONLY_NOTICE", "off")
     # Automatic maintenance runs in the call that asks for it, as it did before
     # it moved to a background process: the suite checks what a cycle did right
     # after the call, and a process of its own would still be writing a store

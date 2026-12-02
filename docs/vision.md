@@ -541,7 +541,8 @@ chosen for Mnemos, upkeep is local passes only. The quiet hours, the agent's own
 between sessions, are scheduled the same way, but only when asked for: yes to setup's one
 question, or `mnemos daemon install --hours`; an app that runs Mnemos for people may keep
 them on. They run the person's own Claude Code on its own, on the person's Claude plan, so
-what the agent thinks over in them goes to Anthropic.
+what the agent thinks over in them goes to Anthropic; or, with any other model their Claude
+Code reaches through an endpoint, to whoever serves that model.
 
 Two details are there because of specific failures. The transcript indexer, which an
 early install scheduled every thirty minutes, is retired, and installing takes its job
