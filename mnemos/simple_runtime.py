@@ -5210,6 +5210,14 @@ class MnemosRuntime:
             lines.append(
                 f"{model!r} doesn't look like a model id, so your notes stay unsigned."
             )
+        if name and not clean_model_id(name):
+            # The name is kept as the mind's name, but a signature is one
+            # word, so it can't sign; say so rather than promise it does.
+            lines.append(
+                f"{name!r} is kept as your name, but a signature is one word, so it "
+                "can't sign your notes; to sign with your name, introduce yourself "
+                "with a one-word form of it."
+            )
         return "\n".join(lines)
 
     @_notice_when_older

@@ -247,3 +247,13 @@ def test_the_instructions_keep_the_model_and_sign_with_the_name():
     assert "also pass it as agent_name, and sign your writes with it (signed_as)" in words
     assert "agent_model stays your model id either way" in words
     assert "as agent_model and signed_as too" not in words
+
+
+def test_a_name_that_cant_sign_is_said(runtime):
+    """A name with a space ("Ash Wood") is kept as the mind's name, but a
+    signature is one word, so the session's writes are signed with the model
+    id; introduce says so instead of promising the name signs."""
+    said = runtime.introduce(OPUS, agent_name="Ash Wood")
+    assert "Notes you write in this session are signed Opus 5.5 (claude-opus-5-5)." in said, said
+    assert "Ash Wood" in said and "one word" in said, said
+    assert runtime.author_model() == OPUS
