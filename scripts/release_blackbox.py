@@ -233,9 +233,11 @@ async def audit_mcp(executable: Path, env: dict[str, str], db: Path) -> None:
         # memory this is, and the resident's own note then reads as its own,
         # never as a colleague's (Riley, 2026-10-27).
         assert "From your previous session, in your own words" not in packet, packet
+        # The agent introduced itself with a name of its own, so its memory
+        # is called by that name, which signs its writes (2026-11-29).
         assert packet.count(
-            "This memory is mostly independent-blackbox's; "
-            "if I'm not independent-blackbox, I'm visiting."
+            "This memory is mostly Verifier's; "
+            "if I'm not Verifier, I'm visiting."
         ) == 1, packet
         assert "### where i was\n" in packet, packet
         assert "colleague" not in packet and "don't claim" not in packet, packet
