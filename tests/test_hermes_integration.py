@@ -5,9 +5,12 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import sqlite3
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -678,15 +681,22 @@ def test_a_second_replace_finds_the_first(tmp_path):
     assert "Fly.io" not in recalled and "Vercel" not in recalled
 
 
-def test_prefetch_still_caches_when_nothing_was_written(tmp_path):
+def test_prefetch_still_caches_when_nothing_was_written(tmp_path, monkeypatch):
+    from mnemos.simple_runtime import MnemosRuntime
+
     provider = _new_provider(tmp_path)
     provider.initialize("session-1", hermes_home=tmp_path)
     try:
         provider.handle_tool_call("mnemos_capture",
                                   {"content": "The studio door code is ZEBRA4471."})
         calls = []
-        recall = provider._runtime._recall_own
-        provider._runtime._recall_own = lambda *a, **k: calls.append(1) or recall(*a, **k)
+        recall = MnemosRuntime._recall_own
+
+        def count_recall(self, *args, **kwargs):
+            calls.append(1)
+            return recall(self, *args, **kwargs)
+
+        monkeypatch.setattr(MnemosRuntime, "_recall_own", count_recall)
         first = provider.prefetch("studio door code")
         second = provider.prefetch("studio door code")
     finally:
@@ -694,6 +704,100 @@ def test_prefetch_still_caches_when_nothing_was_written(tmp_path):
 
     assert first == second and "ZEBRA4471" in first
     assert len(calls) == 1, "the second prefetch recalled again"
+
+
+def test_sessions_reuse_store_and_index_but_keep_their_own_state(tmp_path):
+    first = _new_provider(tmp_path)
+    second = _new_provider(tmp_path)
+    elsewhere = _new_provider(tmp_path / "profile-b")
+    try:
+        first.initialize("one", hermes_home=tmp_path, model="anthropic/claude-opus-5-5")
+        first.system_prompt_block()
+        first.handle_tool_call("mnemos_handoff", {"text": "One conversation is waiting for the tide."})
+        runtime = first._runtime
+        store, index = runtime._store, runtime._embedding_index
+        first.shutdown()
+
+        second.initialize("two", hermes_home=tmp_path, model="openai/gpt-5.5")
+        elsewhere.initialize("three", hermes_home=tmp_path / "profile-b")
+        assert second._runtime is not runtime
+        assert second._runtime._store is store
+        assert second._runtime._embedding_index is index
+        assert second._runtime._store is not elsewhere._runtime._store
+        assert runtime._session_id == 1
+        assert second._runtime._session_id is None
+        wake = second.system_prompt_block()
+        assert "waiting for the tide" in wake and "A colleague's note is theirs" in wake
+        assert second._runtime._session_id == 2
+        assert second._runtime.author_model() == "openai/gpt-5.5"
+        assert second._runtime.conversation != runtime.conversation
+    finally:
+        first.shutdown()
+        second.shutdown()
+        elsewhere.shutdown()
+
+
+def test_timed_out_prefetch_does_not_block_introduce_or_wake(tmp_path, monkeypatch):
+    from mnemos.integrations.hermes import provider as hermes
+    from mnemos.simple_runtime import MnemosRuntime
+
+    provider = _new_provider(tmp_path)
+    provider.initialize("one", hermes_home=tmp_path)
+    provider.handle_tool_call("mnemos_capture", {"content": "The kiln fires on Friday."})
+    foreground_store = provider._runtime._store
+    started, release = Event(), Event()
+    recall_rows = MnemosRuntime._recall_rows
+
+    def slow_search(runtime, *args, **kwargs):
+        assert runtime._store is not foreground_store
+        started.set()
+        assert release.wait(10)
+        return recall_rows(runtime, *args, **kwargs)
+
+    monkeypatch.setattr(MnemosRuntime, "_recall_rows", slow_search)
+    elapsed = 0.0
+    monkeypatch.setattr(hermes, "time", types.SimpleNamespace(monotonic=lambda: elapsed))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cue = pool.submit(provider.prefetch, "when does the kiln fire")
+        try:
+            assert started.wait(2)
+            # As in Hermes, abandon the wait and leave the worker in flight.
+            with pytest.raises(TimeoutError):
+                cue.result(timeout=0.05)
+            elapsed = hermes._PREFETCH_SECONDS + 0.1
+            introduced = pool.submit(provider.handle_tool_call, "mnemos_introduce", {
+                "agent_model": "anthropic/claude-opus-5-5",
+            })
+            assert "Introduction recorded" in introduced.result(timeout=1)
+            assert "Mnemos Identity Continuity" in pool.submit(provider.system_prompt_block).result(timeout=1)
+            assert not cue.done()
+        finally:
+            release.set()
+        assert cue.result(timeout=2) == ""
+    assert provider.recall_status() is None
+    assert foreground_store._get_conn().execute(
+        "SELECT COUNT(*) FROM memory_trace WHERE tool = 'cue'"
+    ).fetchone()[0] == 0
+    provider.shutdown()
+
+
+def test_writable_opens_run_integrity_check_once_per_database(tmp_path, monkeypatch):
+    from mnemos.store.sqlite_store import EngramStore
+
+    checked = []
+    real_check = EngramStore._run_integrity_check
+
+    def integrity_check(conn: sqlite3.Connection):
+        checked.append(Path(conn.execute("PRAGMA database_list").fetchone()[2]))
+        real_check(conn)
+
+    monkeypatch.setattr(EngramStore, "_run_integrity_check", staticmethod(integrity_check))
+    path = tmp_path / "mnemos.db"
+    for _ in range(2):
+        EngramStore(path).close()
+    another_path = tmp_path / "another.db"
+    EngramStore(another_path).close()
+    assert checked == [path, another_path]
 
 
 def test_a_mirrored_replace_respects_its_target(tmp_path):

@@ -24,13 +24,18 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ... import llm
 from ...simple_runtime import RECALL_RESULTS, MnemosRuntime, format_health_card
+from ...store.embedding_index import GEMINI, LOCAL, EmbeddingIndex, embedding_choice
 from ...store.embedding_index import _LOCAL_EXTRA_HINT as _MEANING_BY_PIP
+from ...store.sqlite_store import EngramStore
 from ...simple_tools import (
     MAX_CAPTURE_CHARS,
     MAX_CONTEXT_CHARS,
@@ -630,18 +635,103 @@ def _importance_value(value: Any, fallback: str | float = "auto") -> str | float
 # How a memory mirrored from Hermes's built-in memory begins its context.
 _MIRROR_MARK = "Mirrored from Hermes built-in"
 
+_PREFETCH_SECONDS = 8.0  # Hermes's default external prefetch budget
+_PREFETCH_BUSY_MS = 100
+_WARM_STORE_LIMIT = 32
+_stores_lock = threading.Lock()
+_active_stores: weakref.WeakValueDictionary[tuple[str, bool], _StoreLane] = weakref.WeakValueDictionary()
+_warm_stores: OrderedDict[tuple[str, bool], _StoreLane] = OrderedDict()
+
+
+class _StoreLane:
+    """A store and local index used only while holding this lane's lock."""
+
+    def __init__(self, path: str, *, prefetch: bool):
+        self.path = path
+        self.prefetch = prefetch
+        self.lock = threading.RLock()
+        self.store: EngramStore | None = None
+        self.index: EmbeddingIndex | None = None
+        self.file_id: tuple[int, int] | None = None
+        self.users = 0
+
+    def release(self) -> None:
+        with _stores_lock:
+            self.users -= 1
+        self.close_if_idle()
+
+    def close_if_idle(self) -> None:
+        # A prefetch can outlive its provider. Its worker closes the handles
+        # in that case, after it releases the lane.
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            with _stores_lock:
+                if self.users:
+                    return
+            if self.index is not None:
+                self.index.close()
+            if self.store is not None:
+                self.store.close()
+        finally:
+            self.lock.release()
+
+    def file_identity(self) -> tuple[int, int] | None:
+        try:
+            info = Path(self.path).stat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino
+
+    def open(self) -> tuple[EngramStore, EmbeddingIndex | None]:
+        if self.store is None:
+            self.store = EngramStore(self.path)
+            self.file_id = self.file_identity()
+            weakref.finalize(self, self.store.close)
+        elif not self.prefetch and not self.store._code_version_recorded:
+            self.store._code_version_recorded = self.store._record_code_version()
+        if self.prefetch:
+            self.store._get_conn().execute(f"PRAGMA busy_timeout={_PREFETCH_BUSY_MS}")
+        # Read the current choice for this session. A hosted backend can carry
+        # credentials from Hermes's current secret scope, so only cache local ones.
+        if embedding_choice()["chosen"] == GEMINI:
+            return self.store, None
+        if self.index is None:
+            self.index = EmbeddingIndex(db_path=self.path, provider=LOCAL)
+            weakref.finalize(self, self.index.close)
+        return self.store, self.index
+
+
+def _store_lane(db_path: str, *, prefetch: bool = False) -> _StoreLane:
+    path = str(Path(db_path).expanduser().resolve())
+    key = (path, prefetch)
+    with _stores_lock:
+        lane = _active_stores.get(key)
+        if lane is None or (lane.file_id is not None and lane.file_id != lane.file_identity()):
+            lane = _active_stores[key] = _StoreLane(path, prefetch=prefetch)
+        lane.users += 1
+        _warm_stores[key] = lane
+        _warm_stores.move_to_end(key)
+        if len(_warm_stores) > _WARM_STORE_LIMIT:
+            _, evicted = _warm_stores.popitem(last=False)
+        else:
+            evicted = None
+    # Dropping the last reference may close SQLite. Do that outside the cache lock.
+    del evicted
+    return lane
+
+
 def _one_at_a_time(method):
-    """One provider, one SQLite connection, and Hermes calls from several threads:
-    a message's prefetch on one, a tool call or the turn's end on another. On one
-    connection two at once can stop the whole process, every topic with it, with
-    no error: one waits for SQLite holding Python's lock, the other inside SQLite
-    for Python's lock, to run the connection's trace callback."""
+    """Serialize changes to one provider's session state."""
 
     @functools.wraps(method)
     def locked(self, *args, **kwargs):
-        home = self._scope.hermes_home if self._scope else self._started_with.get("hermes_home")
-        with self._lock, running_for_home(home):
-            return method(self, *args, **kwargs)
+        with self._lock:
+            home = kwargs.get("hermes_home") or (
+                self._scope.hermes_home if self._scope else self._started_with.get("hermes_home")
+            )
+            with running_for_home(home):
+                return method(self, *args, **kwargs)
 
     return locked
 
@@ -657,6 +747,10 @@ class MnemosMemoryProviderCore:
         self._config = config
         self._scope: HermesScope | None = None
         self._runtime: MnemosRuntime | None = None
+        self._lane: _StoreLane | None = None
+        self._prefetch_lane: _StoreLane | None = None
+        self._lane_releases: list[weakref.finalize] = []
+        self._prefetch_request: object | None = None
         self._session_id = ""
         # What Hermes said when it started this conversation (initialize's
         # keywords): whose home, which chat, what kind of run. A call that
@@ -670,7 +764,7 @@ class MnemosMemoryProviderCore:
         # What prefetch last recalled for each session: the query, the store's
         # revision then (_store_revision), the context, and how many rows it
         # holds. Any write, here or by another process, changes the revision.
-        self._prefetch_cache: dict[str, tuple[str, tuple[int, int] | None, str, int]] = {}
+        self._prefetch_cache: dict[str, tuple[str, tuple[int, int], str, int]] = {}
         # How many rows the last prefetch brought (recall_status); 0 for none.
         self._last_recalled = 0
         self._writes_enabled = True
@@ -699,15 +793,11 @@ class MnemosMemoryProviderCore:
         _make_room_for_files()
         _take_hermes_secrets()
         self._started_with = dict(kwargs)
-        # Started again (twice, or by a call after shutdown), on a new
-        # connection: it counts the store's revision from the start, so what
-        # was recalled before isn't served by it, and it has been told no model.
+        self._prefetch_request = None
         self._prefetch_cache.clear()
+        self._last_recalled = 0
         self._host_model = ""
-        if self._runtime is not None:
-            # Started twice: the first one's store and index aren't left open.
-            self._runtime.close()
-            self._runtime = None
+        self._release_runtime()
         hermes_home = kwargs.get("hermes_home")
         if self._config is None:
             # Settings the person edited and that can't be read stop it here,
@@ -748,22 +838,8 @@ class MnemosMemoryProviderCore:
             self._scope = replace(self._scope, conversation=conversation)
         self._conversation_under = (self._session_id, self._scope.conversation)
         self._writes_enabled = self._scope.agent_context in {"", "primary"}
-        self._runtime = MnemosRuntime(
-            db_path=self._scope.db_path,
-            agent_id=self._scope.agent_id,
-            person_id=self._scope.person_id,
-            project_scope=self._scope.project_scope,
-            use_dedicated_model=config.deep_maintenance,
-            harness="hermes",
-            conversation=self._scope.conversation,
-            host_manages_install=self._from_catalog,
-            # The folder the person works in, as Hermes names it; "" for a chat
-            # with none. Never this process's own: Hermes's gateway runs every
-            # chat in Hermes's install folder.
-            workdir=str(kwargs.get("cwd") or ""),
-            # In a run nobody is in, a save is followed by no upkeep either.
-            upkeep_waits=not self._writes_enabled,
-        )
+        self._lane = self._hold_lane(self._scope.db_path)
+        self._runtime = self._new_runtime(self._lane, self._scope)
         # A Hermes that names each turn's model (on_turn_start) signs with it from
         # the first turn; one that names none (0.23.0) starts the session with
         # the model in its config.yaml, so that one signs until a turn says.
@@ -775,15 +851,47 @@ class MnemosMemoryProviderCore:
         Path(self._scope.db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         # Opened, not read: a wake counts what it shows as shown, so one built
         # here would spend what shows once on a read no model sees.
-        self._runtime._ensure_init()
+        with self._lane.lock:
+            self._runtime._ensure_init()
+
+    def _new_runtime(self, lane: _StoreLane, scope: HermesScope) -> MnemosRuntime:
+        assert self._config is not None
+        return MnemosRuntime(
+            db_path=lane.path,
+            agent_id=scope.agent_id,
+            person_id=scope.person_id,
+            project_scope=scope.project_scope,
+            use_dedicated_model=self._config.deep_maintenance and not lane.prefetch,
+            harness="hermes",
+            conversation=scope.conversation,
+            host_manages_install=self._from_catalog,
+            workdir=str(self._started_with.get("cwd") or ""),
+            upkeep_waits=not self._writes_enabled,
+            open_shared_store=lane.open,
+        )
+
+    def _hold_lane(self, db_path: str, *, prefetch: bool = False) -> _StoreLane:
+        lane = _store_lane(db_path, prefetch=prefetch)
+        self._lane_releases.append(weakref.finalize(self, lane.release))
+        return lane
+
+    @contextmanager
+    def _foreground(self) -> Iterator[None]:
+        self._ensure_runtime()
+        assert self._lane is not None
+        with self._lane.lock:
+            yield
 
     @_one_at_a_time
     def system_prompt_block(self) -> str:
         try:
-            self._ensure_runtime()
+            with self._foreground():
+                return self._system_prompt_block()
         except SettingsUnreadable:
             logger.debug("No Mnemos in this system prompt: its settings can't be read.")
             return ""
+
+    def _system_prompt_block(self) -> str:
         assert self._runtime is not None
         assert self._config is not None
         if self._writes_enabled:
@@ -841,57 +949,90 @@ class MnemosMemoryProviderCore:
             reader.close()
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        # Before the lock: while this waits its turn, the last message's count
-        # is no longer the last prefetch's.
-        self._last_recalled = 0
-        return self._prefetch(query, session_id=session_id)
+        # Hermes runs this call on a worker and can leave it in flight after
+        # its deadline. Take the session snapshot under the provider lock,
+        # then search on a different connection from foreground calls.
+        deadline = time.monotonic() + _PREFETCH_SECONDS
+        if not self._lock.acquire(blocking=False):
+            return ""
+        try:
+            self._last_recalled = 0
+            request = self._prefetch_request = object()
+            scope, config = self._scope, self._config
+            if self._runtime is None or scope is None or config is None or not config.auto_recall:
+                return ""
+            clean = _looked_up_by(_clean_text(query))
+            if not clean:
+                return ""
+            cache_key = session_id or self._session_id
+            cached = self._prefetch_cache.get(cache_key)
+            writes = self._writes_enabled
+            if self._prefetch_lane is None:
+                self._prefetch_lane = self._hold_lane(scope.db_path, prefetch=True)
+            lane = self._prefetch_lane
+            runtime = self._new_runtime(lane, scope)
+            runtime.signs_for_host(self._runtime._session_author)
+        finally:
+            self._lock.release()
 
-    @_one_at_a_time
-    def _prefetch(self, query: str, *, session_id: str = "") -> str:
-        self._ensure_runtime()
-        assert self._runtime is not None
-        assert self._config is not None
-        if not self._config.auto_recall:
+        def current() -> bool:
+            return request is self._prefetch_request and time.monotonic() < deadline
+
+        # At most one cue in flight per database. A slow model or search
+        # must not leave a queue of abandoned Hermes workers behind it.
+        if not lane.lock.acquire(blocking=False):
             return ""
-        clean = _looked_up_by(_clean_text(query))
-        if not clean:
+        try:
+            with running_for_home(scope.hermes_home):
+                if not current():
+                    return ""
+                runtime._ensure_init()
+                if not current():
+                    return ""
+                revision = self._store_revision(runtime)
+                if cached and cached[0] == clean and cached[1] == revision:
+                    context, brought = cached[2:]
+                else:
+                    recalled = (
+                        runtime._recall_cued(clean, max_results=config.max_recall_results, still_current=current)
+                        if writes else runtime._recall_own(
+                            clean, max_results=config.max_recall_results, reinforce=False, still_current=current,
+                        )
+                    )
+                    if not recalled or recalled.startswith("No relevant continuity found"):
+                        return ""
+                    # The query in recall's heading is the person's current
+                    # message, not something recalled. Leave it out, including
+                    # any lines after the first.
+                    heading = f"Mnemos recall for: {clean}"
+                    rows = recalled[len(heading):].lstrip("\n") if recalled.startswith(heading) else recalled
+                    context = _truncate(
+                        f"{_CUE_HEADING}\n{_CUE_NOTE}\n\n{self._said_here(_no_fence_tags(rows))}",
+                        config.max_context_chars,
+                    )
+                    brought = max(1, runtime.last_recall_rows)
+                after = self._store_revision(runtime)
+                # A different connection may have forgotten or corrected
+                # something since this cue began reading. Drop that result.
+                if after[0] != revision[0]:
+                    return ""
+                if not self._lock.acquire(blocking=False):
+                    return ""
+                try:
+                    if not current():
+                        return ""
+                    self._last_recalled = brought
+                    self._prefetch_cache[cache_key] = (clean, after, context, brought)
+                    return context
+                finally:
+                    self._lock.release()
+        except sqlite3.OperationalError:
+            logger.debug("Mnemos could not prefetch from its store", exc_info=True)
             return ""
-        cache_key = session_id or self._session_id or self.scope.session_id
-        cached = self._prefetch_cache.get(cache_key)
-        revision = self._store_revision()
-        if cached and cached[0] == clean and revision is not None and cached[1] == revision:
-            self._last_recalled = cached[3]
-            return cached[2]
-        # What comes up by itself is a use of it, in a conversation, and noted
-        # as the cue (its ids), so the notebook's mind lights with it. In a run
-        # nobody is in it is only read: nothing strengthened, linked, woken or
-        # noted.
-        recall = self._runtime._recall_cued if self._writes_enabled else self._runtime._recall_own
-        recalled = recall(clean, max_results=self._config.max_recall_results, reinforce=self._writes_enabled)
-        if recalled.startswith("No relevant continuity found"):
-            return ""
-        # Recall heads its answer with the query it was asked. Here that is the
-        # person's message, which the model has: what was found goes on, and
-        # none of the message. Cut at the heading's first line, a message of
-        # several lines came back from its second line on, as if remembered,
-        # and a long one left no room for what was.
-        heading = f"Mnemos recall for: {clean}"
-        rows = recalled[len(heading):].lstrip("\n") if recalled.startswith(heading) else recalled
-        context = _truncate(
-            f"{_CUE_HEADING}\n{_CUE_NOTE}\n\n{self._said_here(_no_fence_tags(rows))}", self._config.max_context_chars,
-        )
-        brought = self._last_recalled = max(1, self._runtime.last_recall_rows)
-        after = self._store_revision()
-        # Cached only when no other connection committed during the recall:
-        # what it read may be older than that commit (a forget, a correction),
-        # and would be served again under the newer revision. This connection's
-        # own writes, the recall's bookkeeping, are read after it, so they
-        # count as no change.
-        if revision is not None and after is not None and after[0] == revision[0]:
-            self._prefetch_cache[cache_key] = (clean, after, context, brought)
-        else:
-            self._prefetch_cache.pop(cache_key, None)
-        return context
+        finally:
+            runtime.close()
+            lane.lock.release()
+            lane.close_if_idle()
 
     def recall_status(self) -> Any:
         """What the last prefetch brought, for the line Hermes shows the person
@@ -917,20 +1058,12 @@ class MnemosMemoryProviderCore:
         it, and with Gemini chosen for meaning search the turn's words went
         there a second time."""
 
-    def _store_revision(self) -> tuple[int, int] | None:
-        """The store's revision as this provider's connection sees it: SQLite's
-        data_version, which moves when another connection commits, and the
-        connection's own total_changes, which moves with every write made
-        through it (a review note, upkeep, a correction), so no write path
-        has to remember to clear the cache. A cached recall from an older
-        revision may hold what was since forgotten or corrected. None when it
-        can't be read: then nothing cached is trusted."""
-        try:
-            self._runtime._ensure_init()
-            conn = self._runtime._store._get_conn()
-            return int(conn.execute("PRAGMA data_version").fetchone()[0]), conn.total_changes
-        except Exception:
-            return None
+    @staticmethod
+    def _store_revision(runtime: MnemosRuntime) -> tuple[int, int]:
+        """Other connections' commits and this cue connection's own writes."""
+        assert runtime._store is not None
+        conn = runtime._store._get_conn()
+        return int(conn.execute("PRAGMA data_version").fetchone()[0]), conn.total_changes
 
     @_one_at_a_time
     def sync_turn(
@@ -971,14 +1104,14 @@ class MnemosMemoryProviderCore:
         if tool is None:
             return _json_error(f"Unknown Mnemos tool: {tool_name}")
         try:
-            self._ensure_runtime()
-            if tool_name == "mnemos_page" and not self._writes_enabled:
-                return _json_error(
-                    "The page is for the person to read while you talk, and nobody is in this run: "
-                    "by the time they looked, it would be closed. Open it in a conversation.",
-                    tool=tool_name,
-                )
-            return _json_ok(result=limit_output(self._said_here(tool(self, args or {}))))
+            with self._foreground():
+                if tool_name == "mnemos_page" and not self._writes_enabled:
+                    return _json_error(
+                        "The page is for the person to read while you talk, and nobody is in this run: "
+                        "by the time they looked, it would be closed. Open it in a conversation.",
+                        tool=tool_name,
+                    )
+                return _json_ok(result=limit_output(self._said_here(tool(self, args or {}))))
         except Exception as exc:
             logger.debug("Mnemos tool %s failed", tool_name, exc_info=True)
             return _json_error(str(exc), tool=tool_name)
@@ -986,16 +1119,16 @@ class MnemosMemoryProviderCore:
     @_one_at_a_time
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
         self._turn_count = int(turn_number or self._turn_count + 1)
-        self._ensure_runtime()
-        self._hear_model(kwargs.get("model"))
-        if not self._writes_enabled:
-            return
-        assert self._config is not None
-        assert self._runtime is not None
-        interval = self._config.maintenance_interval
-        if interval and self._turn_count > 0 and self._turn_count % interval == 0:
-            self._runtime.maintain(auto=True)
-            self._prefetch_cache.clear()  # upkeep can archive what was recalled
+        with self._foreground():
+            self._hear_model(kwargs.get("model"))
+            if not self._writes_enabled:
+                return
+            assert self._config is not None
+            assert self._runtime is not None
+            interval = self._config.maintenance_interval
+            if interval and self._turn_count > 0 and self._turn_count % interval == 0:
+                self._runtime.maintain(auto=True)
+                self._prefetch_cache.clear()  # upkeep can archive what was recalled
 
     @_one_at_a_time
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
@@ -1003,13 +1136,12 @@ class MnemosMemoryProviderCore:
         if not self._writes_enabled:
             return
         try:
-            self._ensure_runtime()
+            with self._foreground():
+                assert self._runtime is not None
+                self._runtime.maintain(auto=True)
+                self._prefetch_cache.clear()  # upkeep can archive what was recalled
         except SettingsUnreadable:
             logger.debug("No upkeep at the end of this session: its settings can't be read.")
-            return
-        assert self._runtime is not None
-        self._runtime.maintain(auto=True)
-        self._prefetch_cache.clear()  # upkeep can archive what was recalled
 
     @_one_at_a_time
     def on_session_switch(
@@ -1020,6 +1152,8 @@ class MnemosMemoryProviderCore:
         reset: bool = False,
         **kwargs: Any,
     ) -> None:
+        self._prefetch_request = None
+        self._last_recalled = 0
         self._session_id = str(new_session_id or "")
         if reset:
             self._prefetch_cache.clear()
@@ -1053,7 +1187,12 @@ class MnemosMemoryProviderCore:
     ) -> None:
         """What the agent itself writes into Hermes's built-in memory, kept in
         Mnemos too: its own words, by its own act."""
-        self._ensure_runtime()
+        with self._foreground():
+            self._mirror_memory_write(action, target, content, metadata)
+
+    def _mirror_memory_write(
+        self, action: str, target: str, content: str, metadata: dict[str, Any] | None,
+    ) -> None:
         assert self._config is not None
         assert self._runtime is not None
         if not self._writes_enabled or not self._config.mirror_builtin_memory:
@@ -1248,11 +1387,21 @@ class MnemosMemoryProviderCore:
     @_one_at_a_time
     def shutdown(self) -> None:
         self._let_go_of_page()
+        self._prefetch_request = None
+        self._release_runtime()
+        self._scope = None
+        self._last_recalled = 0
+        self._prefetch_cache.clear()
+
+    def _release_runtime(self) -> None:
         if self._runtime is not None:
             self._runtime.close()
         self._runtime = None
-        self._scope = None
-        self._prefetch_cache.clear()
+        for release in self._lane_releases:
+            release()
+        self._lane_releases.clear()
+        self._lane = None
+        self._prefetch_lane = None
 
     def _let_go_of_page(self) -> None:
         """This conversation has ended: it no longer holds the page it opened.

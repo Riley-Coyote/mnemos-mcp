@@ -51,31 +51,31 @@ def test_external_forget_during_recall_does_not_pin_stale_cache(provider, monkey
         use_dedicated_model=False,
     )
     other._ensure_init()
-    recall = provider._runtime._recall_own
+    recall = MnemosRuntime._recall_own
     calls = []
     revisions = []
 
-    def recall_then_concurrent_forget(*args, **kwargs):
-        text = recall(*args, **kwargs)
+    def recall_then_concurrent_forget(runtime, *args, **kwargs):
+        text = recall(runtime, *args, **kwargs)
         calls.append(text)
         if len(calls) == 1:
             assert token in text
-            revisions.append(provider._store_revision())
+            revisions.append(provider._store_revision(runtime))
             # The first recall has selected/formatted old data. Another
             # process can now commit before prefetch samples its revision.
             result = other.correct("", target_id=memory.id, action="forget")
             assert "Archived" in result
             assert other._store.get_engram(memory.id).state == "archived"
-            revisions.append(provider._store_revision())
+            revisions.append(provider._store_revision(runtime))
         return text
 
-    monkeypatch.setattr(provider._runtime, "_recall_own", recall_then_concurrent_forget)
+    monkeypatch.setattr(MnemosRuntime, "_recall_own", recall_then_concurrent_forget)
     try:
         first = provider.prefetch("studio door code")
-        assert token in first  # One in-flight read may return its older snapshot.
+        assert first == ""  # The result became stale during the cue.
         second = provider.prefetch("studio door code")
         third = provider.prefetch("studio door code")
-        fresh = recall("studio door code")
+        fresh = recall(provider._runtime, "studio door code")
         print("EXTERNAL_FORGET_REVISIONS", revisions)
         print("PREFETCH_RECALL_CALLS", len(calls))
         print("TOKEN_IN_SECOND_THIRD_FRESH", token in second, token in third, token in fresh)

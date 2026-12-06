@@ -18,12 +18,13 @@ words are.
 from __future__ import annotations
 
 from mnemos.integrations.hermes import HermesMnemosConfig, MnemosMemoryProviderCore
+from mnemos.simple_runtime import MnemosRuntime
 from mnemos.simple_tools import MAX_QUERY_CHARS
 
 _PASTED = "\n".join(f"row{n} value{n * 7} status{n % 13}" for n in range(6000))  # ~170,000 characters
 
 
-def _provider(tmp_path) -> tuple[MnemosMemoryProviderCore, list[str]]:
+def _provider(tmp_path, monkeypatch) -> tuple[MnemosMemoryProviderCore, list[str]]:
     provider = MnemosMemoryProviderCore(HermesMnemosConfig(
         db_path=str(tmp_path / "a.db"), agent_id="a", person_id="user", project_scope="global",
     ))
@@ -31,18 +32,18 @@ def _provider(tmp_path) -> tuple[MnemosMemoryProviderCore, list[str]]:
     for fact in ("The kiln is fired on Tuesdays.", "The spare key is kept under the blue pot."):
         provider.handle_tool_call("mnemos_capture", {"content": fact})
     searched: list[str] = []
-    recall = provider._runtime._recall_own
+    recall = MnemosRuntime._recall_own
 
-    def watched(query, **options):
+    def watched(self, query, **options):
         searched.append(query)
-        return recall(query, **options)
+        return recall(self, query, **options)
 
-    provider._runtime._recall_own = watched
+    monkeypatch.setattr(MnemosRuntime, "_recall_own", watched)
     return provider, searched
 
 
-def test_none_of_a_message_comes_back_as_memory(tmp_path):
-    provider, _searched = _provider(tmp_path)
+def test_none_of_a_message_comes_back_as_memory(tmp_path, monkeypatch):
+    provider, _searched = _provider(tmp_path, monkeypatch)
     try:
         brought = provider.prefetch(
             "When is the kiln fired?\nThe forecast says rain on Thursday.\nAnd where is the spare key kept?",
@@ -55,8 +56,8 @@ def test_none_of_a_message_comes_back_as_memory(tmp_path):
     assert "forecast" not in brought and "where is the spare key kept" not in brought, brought
 
 
-def test_a_long_message_is_looked_up_by_its_start_and_its_end(tmp_path):
-    provider, searched = _provider(tmp_path)
+def test_a_long_message_is_looked_up_by_its_start_and_its_end(tmp_path, monkeypatch):
+    provider, searched = _provider(tmp_path, monkeypatch)
     try:
         message = f"When is the kiln fired? Here is the log:\n{_PASTED}\nAnd where is the spare key kept?"
         brought = provider.prefetch(message, session_id="cli-1")
@@ -72,8 +73,8 @@ def test_a_long_message_is_looked_up_by_its_start_and_its_end(tmp_path):
     assert set(query.split()) <= set(message.split())
 
 
-def test_a_message_the_tool_would_take_is_looked_up_whole(tmp_path):
-    provider, searched = _provider(tmp_path)
+def test_a_message_the_tool_would_take_is_looked_up_whole(tmp_path, monkeypatch):
+    provider, searched = _provider(tmp_path, monkeypatch)
     try:
         message = "When is the kiln fired? " + _PASTED[: MAX_QUERY_CHARS - 100]
         provider.prefetch(message, session_id="cli-1")
@@ -86,10 +87,10 @@ def test_a_message_the_tool_would_take_is_looked_up_whole(tmp_path):
         provider.shutdown()
 
 
-def test_a_memory_that_quotes_the_empty_answer_still_comes_up(tmp_path):
+def test_a_memory_that_quotes_the_empty_answer_still_comes_up(tmp_path, monkeypatch):
     """Nothing found was told by its sentence being anywhere in the answer, so
     a memory holding that sentence silenced every answer it was part of."""
-    provider, _searched = _provider(tmp_path)
+    provider, _searched = _provider(tmp_path, monkeypatch)
     try:
         provider.handle_tool_call("mnemos_capture", {
             "content": 'The old search box answered "No relevant continuity found." to every question about the kiln.',

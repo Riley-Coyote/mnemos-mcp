@@ -854,7 +854,7 @@ def test_a_finished_turn_is_not_recalled_again(tmp_path, monkeypatch):
     _call(provider, "mnemos_capture", content="The kiln is fired on Tuesdays.")
     asked = []
     monkeypatch.setattr(
-        provider._runtime, "_recall_own",
+        type(provider._runtime), "_recall_own",
         lambda *args, **kwargs: asked.append(args) or "No relevant continuity found.",
     )
     provider.queue_prefetch("when is the kiln fired", session_id="session-1")
