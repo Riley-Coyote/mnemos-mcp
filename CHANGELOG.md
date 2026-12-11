@@ -124,6 +124,34 @@ silent things now say so.
 - **The docs** no longer say the hooks "make sure" the agent keeps its memory; they say the hooks
   only bring memory in, and that meaning search needs the extra and the download.
 
+### Taking Mnemos out of one agent
+
+- **Breaking: `mnemos uninstall --write` on its own removes nothing now.** It took Mnemos out of
+  every agent on the machine at once (Claude Code, Claude Desktop, Codex, Gemini CLI, Grok,
+  OpenClaw, every Hermes profile) and unscheduled the jobs, and `mnemos connect` told anyone
+  moving one agent onto another memory to run it. Following that advice cut every other mind here
+  off from its memory. **Migration:** to take Mnemos out of everything, as before, run
+  `mnemos uninstall --all --write`. A bare `mnemos uninstall` still shows what it would remove.
+- **`mnemos uninstall <agent> --write` takes Mnemos out of that agent alone** (`claude-code`,
+  `claude-desktop`, `codex`, `gemini`, `grok`, `openclaw` or `hermes`, with `--profile` for one
+  Hermes profile): its hooks, its own server, and its quiet hours. For Claude Code those are the
+  hour jobs `mnemos hours` scheduled for its memory, since they start Claude Code on your plan; for
+  Hermes and OpenClaw, the hour jobs in their own schedulers. Codex, Gemini CLI and Grok have no
+  hour jobs to remove. Every other agent is left as it is. The memory stays, and so does its
+  scheduled upkeep, since another agent may open the same memory; it says how to remove the upkeep
+  when none does. Codex's hooks are looked for under `CODEX_HOME`, where connect writes them.
+- **Connect's refusal points at the safe way.** When an agent already has a server for another
+  memory, connect names that memory and gives the two commands that touch only that agent:
+  `mnemos uninstall <agent> --write`, then `mnemos connect <agent> --write` with the memory asked
+  for.
+- **The connect listing says when an agent opens someone else's memory.** For every agent it
+  names any server, hook or Hermes memory provider that opens a memory other than the one shown,
+  and which other agent uses it. Codex's wake hook once woke it with Claude Code's memory, and all
+  the listing said was "wakes with its memory: not set". It also says when two agents open the
+  same memory, and no longer calls a memory "its own already" when it isn't named for that agent.
+  Every Hermes profile counts as an agent of its own here, read by its own settings, including
+  when the agent listed is Hermes.
+
 ## 0.7.0 (2026-11-24)
 
 Quiet hours are off until you choose them, one at a time, and an hour goes online only if you
