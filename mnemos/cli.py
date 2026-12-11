@@ -1653,18 +1653,22 @@ def _codex_only_dream(args: argparse.Namespace) -> str:
             f"{_for_this_memory(args, 'life', '--hour', 'mine', '--handoff')}.")
 
 
-def _codex_ready(scope, hour_env: dict | None, codex_model: str) -> tuple[str, str]:
+def _codex_ready(scope, codex_model: str) -> tuple[str, str]:
     """Whether Codex can run this agent's dream as it would be scheduled:
     ``(model, "")``, or ``("", why not)``, in words. The model is the one
     the dream's job would run (``codex_model``, else its memory's own when
     that isn't Claude: ``life.codex_mind``, without this shell's
-    MNEMOS_HOUR_MODEL, which the job doesn't have). Codex itself is asked,
+    MNEMOS_HOUR_MODEL, which the job doesn't have). Codex is found here the
+    way the job's blueprint finds it (``scheduler.find_codex``, with this
+    shell's CODEX_HOME), whatever a plan happens to reschedule, and asked,
     reading only: its version, the model's cached catalog entry, and its
     managed policy (``codex_dream``). Nothing is run with a model and
     nothing is written."""
     from . import codex_dream, life
+    from .setup import scheduler
 
-    if not hour_env:
+    command = scheduler.find_codex()
+    if not command:
         return "", f"{_NO_CODEX}."
     path = Path(scope.db_path).expanduser()
     model = codex_model
@@ -1677,9 +1681,9 @@ def _codex_ready(scope, hour_env: dict | None, codex_model: str) -> tuple[str, s
             }, model=codex_model or None, environ={})
         if not model:
             return "", why
-        config_dir = hour_env.get("CODEX_HOME")
+        config_dir = os.environ.get("CODEX_HOME") or None
         codex_dream.model_catalog(model, config_dir)
-        codex_dream.isolation(hour_env["MNEMOS_CODEX_BIN"], config_dir)
+        codex_dream.isolation(command, config_dir)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return "", str(exc)
     return model, ""
@@ -1747,8 +1751,7 @@ def _daemon_install(blueprint: dict, *, write: bool, hour_plan: dict | None = No
 
     if codex and hour_plan["schedule"] and not no_claude:
         # Codex is asked first, so a dream it can't run changes nothing.
-        _model, why = _codex_ready(hour_plan["scope"], hour_plan["blueprint"].get("hour_env"),
-                                   hour_plan["codex_model"])
+        _model, why = _codex_ready(hour_plan["scope"], hour_plan["codex_model"])
         if why:
             print(f"Codex can't run the dream yet: {why}", file=sys.stderr)
             return 1
@@ -2082,7 +2085,7 @@ def _hours_apply(plan: dict, *, answered: bool) -> str | None:
     if plan["schedule"] and not plan["ready"]:
         return _no_runner(plan.get("runner", "claude-code"))
     if plan["schedule"] and plan.get("runner") == "codex" and not plan.get("checked"):
-        _model, why = _codex_ready(plan["scope"], blueprint.get("hour_env"), plan["codex_model"])
+        _model, why = _codex_ready(plan["scope"], plan["codex_model"])
         if why:
             return f"Codex can't run the dream yet: {why}"
     try:
@@ -2552,15 +2555,7 @@ def _hours_set_runner(args: argparse.Namespace, *, write: bool) -> int:
                + f" (was {RUNNER_NAMES[kept['runner']]})" if runner != kept["runner"] else ""]
     problem = ""
     if runner == "codex":
-        if plan is not None:
-            hour_env = plan["blueprint"].get("hour_env")
-        else:
-            command = scheduler.find_codex()
-            hour_env = scheduler.hour_environment(
-                claude_bin=command, mnemos_command=_mnemos_command(),
-                config_dir=os.environ.get("CODEX_HOME") or None, runner="codex",
-            ) if command else None
-        model, problem = _codex_ready(scope, hour_env, codex_model or "")
+        model, problem = _codex_ready(scope, codex_model or "")
         if model:
             changes.append(f"Codex's model: {model}" + (
                 " (you chose it)" if codex_model else " (its memory's own)"))

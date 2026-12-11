@@ -402,3 +402,21 @@ def test_the_codex_dry_run_reaches_its_command(clis, monkeypatch, tmp_path):
     env = mcp["mcpServers"]["mnemos"]["env"]
     assert env["MNEMOS_SHARED_MEMORY"] == "off" and env["MNEMOS_WAKE"] == "light"
     assert "── model-catalog.json ──" in said
+
+
+# ── Found in review ──
+
+
+@pytest.mark.parametrize("kind", ["mine", "ours"])
+def test_switching_to_codex_with_only_mine_or_ours_on_finds_codex_itself(launchd, clis, capsys, kind):
+    # The dream is off, so the switch reschedules nothing: Codex is still
+    # found and asked, and the hour that's on comes off.
+    _store()
+    assert _hours("on", kind, "--write") == 0
+    capsys.readouterr()
+
+    assert _hours("runner", "codex", "--model", "gpt-test", "--write") == 0, capsys.readouterr().err
+
+    assert {MINE, OURS, DREAM}.isdisjoint(launchd.loaded)
+    assert state.hour_runner("nova") == {"runner": "codex", "model": "gpt-test"}
+    assert ("isolation", str(clis[0] / "codex")) in clis[1]
