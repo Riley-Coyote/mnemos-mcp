@@ -35,6 +35,7 @@ from mnemos.integrations.hermes import MnemosMemoryProviderCore, installer
 from mnemos.integrations.hermes import build_memory_provider_class as installer_build
 from mnemos.integrations.hermes.installer import PROVIDER_MODE, SIDECAR_MODE, install_hermes_plugin
 from mnemos.integrations.hermes.scope import derive_hermes_scope, save_hermes_mnemos_config
+from mnemos.retrieval.reactive import ReactiveRetriever
 from mnemos.simple_runtime import MnemosRuntime
 from mnemos.simple_scope import resolve_scope
 from mnemos.store import sqlite_store
@@ -281,7 +282,7 @@ class TestWhatTheIdIs:
         assert clean_session_id(session) == session
         assert CHAT.lstrip("-") not in session
 
-    def test_only_handoffs_go_by_it(self, home):
+    def test_only_handoffs_go_by_it(self, home, monkeypatch):
         # A conversation outlives many sessions. What counts once per session
         # (a recall's reinforcement, among others) must not become once per
         # conversation, or a long-lived topic would stop strengthening memories.
@@ -291,9 +292,13 @@ class TestWhatTheIdIs:
         assert rows and all(not row["author_session"] for row in rows)
 
         seen = []
-        retriever = topic._runtime._retriever
-        original = retriever.reinforce
-        retriever.reinforce = lambda *args, **kwargs: (seen.append(kwargs.get("session")), original(*args, **kwargs))[1]
+        original = ReactiveRetriever.reinforce
+
+        def track_reinforcement(self, *args, **kwargs):
+            seen.append(kwargs.get("session"))
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(ReactiveRetriever, "reinforce", track_reinforcement)
         assert "knee surgery" in topic.prefetch("when is the knee surgery", session_id=topic.scope.session_id)
         assert seen and all(session != topic.scope.conversation for session in seen), seen
 

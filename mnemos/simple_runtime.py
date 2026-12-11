@@ -1650,7 +1650,8 @@ def _traced(tool: str) -> Any:
                 return method(self, *args, **kwargs)
             finally:
                 trace, self._trace = self._trace, None
-                self._record_trace(tool, trace)
+                if not trace.get("discard"):
+                    self._record_trace(tool, trace)
 
         return wrapper
 
@@ -1683,6 +1684,7 @@ class MnemosRuntime:
         host_manages_install: bool = False,
         workdir: str | None = None,
         upkeep_waits: bool = False,
+        open_shared_store: Callable[[], tuple[EngramStore, EmbeddingIndex | None]] | None = None,
     ) -> None:
         # Which agent this runtime serves, when its host says so (the Hermes
         # provider does), and the name an MCP client gave in its handshake
@@ -1713,6 +1715,8 @@ class MnemosRuntime:
         # A read-only runtime inspects an existing store and cannot change it
         # (`mnemos doctor`). Anything that would write raises instead.
         self._read_only = read_only
+        self._open_shared_store = open_shared_store
+        self._owns_embedding_index = True
         # Whether this runtime's tool calls are the agent living, and count its
         # day (see consolidation/lived.py). A person at the command line isn't.
         self._marks_lived = marks_lived
@@ -3077,7 +3081,7 @@ class MnemosRuntime:
         )
 
     def close(self) -> None:
-        if self._store is not None:
+        if self._store is not None and self._open_shared_store is None:
             self._store.close()
         self._store = None
         self._encoder = None
@@ -3085,7 +3089,7 @@ class MnemosRuntime:
         # The meaning index holds its own connection to the store. Left open, the
         # store's last close isn't the last: its writes stay in the WAL, and a copy
         # of the database file alone holds none of them.
-        if self._embedding_index is not None:
+        if self._embedding_index is not None and self._owns_embedding_index:
             try:
                 self._embedding_index.close()
             except Exception:
@@ -3250,6 +3254,11 @@ class MnemosRuntime:
                 db_path=self.scope.db_path if has_vectors else None,
                 read_only=True,
             )
+        elif self._open_shared_store is not None:
+            store, shared_index = self._open_shared_store()
+            self._embedding_index = shared_index if shared_index is not None else maintenance_index(self.scope.db_path)
+            self._owns_embedding_index = shared_index is None
+            self._store = store
         else:
             # Opening the store for writing records this code's version in it
             # (EngramStore._record_code_version), so a server still running
@@ -6298,13 +6307,20 @@ class MnemosRuntime:
     @_traced("cue")
     def _recall_cued(
         self, query: str, max_results: int = RECALL_RESULTS, reinforce: bool = True,
+        *, still_current: Callable[[], bool] | None = None,
     ) -> str:
         """What a host brings up by itself with a person's message
         (``_recall_own``), noted as the cue: one ``memory_trace`` row with the
         ids it brought and none of the message's words, so the notebook's mind
         lights as it comes. Only in a conversation: a run nobody is in calls
         ``_recall_own`` itself, a look that leaves nothing."""
-        return self._recall_own(query, max_results=max_results, reinforce=reinforce)
+        try:
+            return self._recall_own(
+                query, max_results=max_results, reinforce=reinforce, still_current=still_current,
+            )
+        finally:
+            if still_current is not None and not still_current() and self._trace is not None:
+                self._trace["discard"] = True
 
     def _recall_own(
         self,
@@ -6313,6 +6329,7 @@ class MnemosRuntime:
         include_archived: bool = False,
         standing: bool = False,
         reinforce: bool = True,
+        *, still_current: Callable[[], bool] | None = None,
     ) -> str:
         """Recall what memory holds for ``query``: the memories, lessons,
         handoffs and journal entries it finds, by their words and by their
@@ -6362,6 +6379,8 @@ class MnemosRuntime:
 
         self._ensure_init()
         assert self._store is not None
+        if still_current is not None and not still_current():
+            return ""
 
         # The packet cuts long notes and shows each one's id. Recalling that
         # id returns the note whole (and reinforces it: a look that changes
@@ -6373,6 +6392,8 @@ class MnemosRuntime:
             return whole
 
         found = self._recall_rows(query, max_results)
+        if still_current is not None and not still_current():
+            return ""
         memories = [result for result in found if result.engram is not None]
         handoffs = [
             result for result in found
@@ -6451,7 +6472,7 @@ class MnemosRuntime:
         # LINKED_TOGETHER memories are linked to each other. What came back
         # from the archive comes last, so it is linked with what recall found
         # beside it while it is among those.
-        if reinforce:
+        if reinforce and (still_current is None or still_current()):
             self._reinforce_returned(query, returned)
         self.last_recall_rows = len(found) + len(faded)
         return "\n".join(lines)

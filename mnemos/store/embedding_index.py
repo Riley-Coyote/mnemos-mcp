@@ -1205,7 +1205,7 @@ class EmbeddingIndex:
         With ``add``, a writable index adds it, marking each row there scheme
         1, in one transaction; the value is written into every row, because
         some SQLite builds report an added column's default as NULL in
-        ``integrity_check``, which the store runs on every open. A column
+        ``integrity_check``, which the store runs on its first open. A column
         another process added first, or a lock held past the wait, leaves the
         table as it finds it, and a later pass adds it. Never raises."""
         if self._scheme_marked:

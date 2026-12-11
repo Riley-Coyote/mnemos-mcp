@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Iterable
@@ -42,6 +43,11 @@ from ..core.identity import AgentIdentity
 # person (see JOURNAL_WRITTEN and NOTE_KINDS). v18: lived_days, the days the
 # agent lived (see consolidation/lived.py).
 SCHEMA_VERSION = 19
+
+# Only successful checks are remembered. Each database has its own lock so
+# scanning a large store does not hold up an unrelated database's first open.
+_integrity_lock = threading.Lock()
+_integrity_checks: dict[Path, tuple[threading.Lock, tuple[int, int] | None]] = {}
 # How long opening a store waits for anyone in its way, all told. Sixteen sessions
 # opening a new store together take a fraction of a second; a store someone is
 # holding for longer won't free up in time for what's waiting, and a session-start
@@ -1097,9 +1103,9 @@ class EngramStore:
         # Versions written in the open transaction, marked stored on commit.
         self._versions_written: list[VersionRef] = []
         self._init_db()
-        self._record_code_version()
+        self._code_version_recorded = self._record_code_version()
 
-    def _record_code_version(self) -> None:
+    def _record_code_version(self) -> bool:
         """Raise the store's minimum code version to this code's, on every
         writable open, after the migrations.
 
@@ -1115,7 +1121,8 @@ class EngramStore:
         try:
             self.raise_min_code_version(MAINTENANCE_CODE_VERSION)
         except sqlite3.OperationalError:
-            pass
+            return False
+        return True
 
     def _secure_sqlite_files(self) -> None:
         """Keep the database and transient WAL files private."""
@@ -1174,9 +1181,25 @@ class EngramStore:
         except BaseException:
             self._rollback()
             raise
-        integrity = [
-            row[0] for row in conn.execute("PRAGMA integrity_check").fetchall()
-        ]
+        self._check_integrity(conn)
+
+    def _check_integrity(self, conn: sqlite3.Connection) -> None:
+        if self.db_path == Path(":memory:"):
+            self._run_integrity_check(conn)
+            return
+        path = self.db_path.resolve()
+        with _integrity_lock:
+            lock, _ = _integrity_checks.setdefault(path, (threading.Lock(), None))
+        with lock:
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino)
+            if _integrity_checks[path][1] != identity:
+                self._run_integrity_check(conn)
+                _integrity_checks[path] = (lock, identity)
+
+    @staticmethod
+    def _run_integrity_check(conn: sqlite3.Connection) -> None:
+        integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
         if integrity != ["ok"]:
             details = "; ".join(integrity[:10]) or "no result"
             raise RuntimeError(
