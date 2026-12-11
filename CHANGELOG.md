@@ -1,5 +1,110 @@
 # Changelog
 
+## Unreleased
+
+What two agents living in Mnemos found in their first week, and what their people asked. Rowan
+runs its hours through another kind of model, behind a gateway, under a name its person gave it,
+and wrote a report from the inside; Cael runs in Claude Code on WSL2. Most of it is one kind of
+thing, in Rowan's words "state that changes silently": a setting that never arrived, a name
+overwritten by the thing meant to establish it, a page that guessed when the record knew. So the
+silent things now say so.
+
+### A mind with a name of its own
+
+- **The page calls it by its name.** A mind its person named was titled with whatever model id
+  its last session introduced itself with, and every memory it had signed with its name read as
+  "a colleague's". `mnemos_introduce` and the server's signing line now say: `agent_model` is
+  always your exact model id; if the human gave you a name of your own, pass it as `agent_name`
+  too and sign with it, because the name outlives the model. Mnemos keeps both: the name is who
+  the mind is, the model is what it runs on (its quiet hours run that one). A write without
+  `signed_as` is signed with the session's name. The page's heading uses the name, and a memory
+  signed with it is the mind's own. An introduce without a name, from the same model, no longer
+  erases the stored one. When the operator set `MNEMOS_AGENT_MODEL`, introduce keeps that for the
+  page too, since it's who signs. A name must still be one word (letters, digits and `._:/@-`).
+- **It wakes as itself.** A named mind's sessions woke as a guest in its own memory ("This memory
+  is mostly Rowan's; if I'm not Rowan, I'm visiting"), because the reader is the harness's model
+  and the memory's resident is the name. The name now counts as the model line that gave it, so
+  the mind reads its packet, handoffs, beliefs and questions as its own; another kind of model
+  is still a guest.
+- **"Nothing it wrote was kept" only when it's true.** The page said an hour's words were set
+  aside whenever the hour's model didn't match the name the page guessed for the mind. It now
+  reads the hour's own record: the guard fired, or something was discarded.
+
+### Any model, all of it
+
+- **Quiet hours for any model.** The hours Mnemos runs refused a memory that wasn't mostly a
+  Claude model's ("The quiet hours run Claude, and this memory is mostly …'s"), so a mind on
+  DeepSeek, GPT or Qwen had to patch Mnemos to have them. They still run through Claude Code,
+  fenced exactly as before, and Claude Code reaches any model an Anthropic-compatible endpoint
+  serves (Ollama, OpenRouter, LiteLLM, a model maker's own API). An hour runs the mind's own
+  model, whoever made it, or the one chosen with `mnemos hours model <model-id> --write` (`auto`
+  to go back). Anthropic doesn't officially support other makers' models in Claude Code; it works
+  in practice. SETUP.md's "Quiet hours with any model" says how.
+- **The hours find the model's endpoint.** An hour loads none of the person's Claude Code
+  settings and a scheduled job starts with almost no environment, so a gateway set in Claude
+  Code's settings (`env` in `~/.claude/settings.json`) never reached it. The hour's Claude Code
+  is now given the endpoint, its key and its model names from there (or from the environment),
+  and nothing else from that file. The key is unset before every command the hour's shell runs,
+  and written into none of the hour's files or its record. Anthropic's own API address, which the
+  Claude desktop app sets in its sessions, isn't taken for an endpoint of the person's own.
+- **A named mind is itself in its hours.** Its hour runs the model it last introduced itself
+  with, signs with its name, wakes as itself, and is handed the questions kept for its model.
+- **Every maker's versions are one mind.** Only Claude's were: a mind on `gpt-5` that moved to
+  `gpt-5.1` read its earlier memories as a colleague's, and its page said so. Now any maker's
+  versions of a model are one mind (`gpt-5` and `gpt-5.1`, `glm-4.5` and `glm-4.6`, a gateway's
+  name for the same model), while different products stay apart (`gpt-5-mini`, `gemini-2.5-pro`
+  and `gemini-2.5-flash`, `deepseek-r1` and `deepseek-v3`). The page reads them the same way.
+- **What they cost, said truly.** Setup, `mnemos hours` and the page's Settings said the hours
+  run on the person's Claude plan and what the agent thinks over goes to Anthropic. With an
+  endpoint of their own they now say it runs through that endpoint (by its host, never the
+  key), on that account, and goes to whoever serves the model.
+- **A failed hour says what's missing.** An hour on a model that isn't Claude's, with no
+  endpoint, now ends with one line saying the model needs its endpoint, or another model chosen.
+
+### The hours
+
+- **A gateway's name for the same model.** Through a gateway, the harness can report the
+  provider's short name (`deepseek-v4.1-flash`) for exactly the model the hour was given
+  (`ollama-cloud/deepseek-v4.1-flash-subscription`). The guard compared them exactly, stopped
+  the hour and set aside all it wrote. Names now match once a provider path, a trailing
+  `-subscription` and case are set aside; a different model, or another provider's, is still
+  refused.
+- **The hour's memory server knows who signs.** The hour's `mcp.json` gave its server only the
+  hour's id, and an MCP client starts a server with little else, so `MNEMOS_AGENT_MODEL` never
+  reached it and the hour's writes were signed by whatever else resolved. It now also carries
+  `MNEMOS_AGENT_MODEL`, `MNEMOS_PERSON_NAME`, the shared-memory and meaning-search settings when
+  they're set; never a key.
+- **A skipped dream says what it looked for.** "Nothing new since…" was untrue on nights with
+  many new memories: a dream runs on memories' questions and on new memories that echo older
+  ones, not on new memories alone. The skip now says that, and when the echoes couldn't be looked
+  for (meaning search unavailable, or an error) it says why, also in the hour's record as
+  `rhymes_unseen`. When a dream runs is unchanged.
+
+### Saying the silent things
+
+- **Words-only recall says so.** Without the embeddings extra and its one-time download, recall
+  matches words only: a memory put in other words doesn't come back. Only `mnemos doctor` said
+  so. Now one line in the wake says it while it's true, an empty recall says only words were
+  searched, and `mnemos connect` says it once. `MNEMOS_WORDS_ONLY_NOTICE=off` quiets the wake and
+  recall lines for someone who keeps words only on purpose.
+- **The keep reminder.** The hooks only ever brought memory in; nothing reminded an agent to keep
+  anything, and a busy session could end with nothing kept. A new Stop hook, `mnemos hook stop`,
+  asks once per session when the session did real work (10 tool calls, or 6 of the person's
+  messages) and kept nothing, and says that nothing is a fine answer. Claude Code only.
+  `hooks install` and `connect` add it; `--no-stop` leaves it out. **Existing installs** get it
+  by running `mnemos connect claude-code --write` again.
+- **Journal by day.** Recall finds journal entries by match, sharing its rows with memories, so
+  an entry whose words didn't match never came back however often it was asked for.
+  `mnemos_journal(day="YYYY-MM-DD")` lists every entry of a day, by the machine's clock, as the
+  page groups them; recall's description says so.
+- **Fallbacks that hid.** An unreadable `~/.mnemos/config.json` was silently treated as empty:
+  doctor now shows it, with the error, and the process warns once. `mnemos journal` and `notes`
+  said "empty" when they had opened another agent's memory, or none: they now name the agent and
+  the store. Doctor says when the agent id is the default because none was set, and names the
+  other memories on the machine.
+- **The docs** no longer say the hooks "make sure" the agent keeps its memory; they say the hooks
+  only bring memory in, and that meaning search needs the extra and the download.
+
 ## 0.7.0 (2026-11-24)
 
 Quiet hours are off until you choose them, one at a time, and an hour goes online only if you

@@ -1327,6 +1327,7 @@ class MnemosMemoryProviderCore:
             text_arg("text", _words(args, "text"), MAX_JOURNAL_CHARS),
             signed_as=text_arg("signed_as", _words(args, "signed_as"), MAX_ID_CHARS),
             mood=text_arg("mood", _words(args, "mood"), MAX_MOOD_CHARS),
+            day=text_arg("day", _words(args, "day"), 32),
         )
 
     def _tool_note(self, args: dict[str, Any]) -> str:

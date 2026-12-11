@@ -446,12 +446,68 @@ def test_an_empty_journal_call_reads_the_last_five_newest_first(tmp_path, served
     assert _rows(db, "SELECT * FROM journal_entries ORDER BY id") == before, "reading wrote"
 
 
+@pytest.fixture
+def in_los_angeles(monkeypatch):
+    """This machine's clock, eight hours behind UTC in late November."""
+    import time
+
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_a_journal_read_with_a_day_lists_every_entry_of_that_day(tmp_path, served, in_los_angeles):
+    """Recall ranks journal entries with the memories, so it can't list a
+    day; ``day`` does: every entry of that day by this machine's clock, which
+    is how the person's page groups them, however many there are. An entry
+    written at 22:30 on the 23rd here is the 23rd's, though UTC calls it the
+    24th."""
+    journal = _tool("mnemos_journal").fn
+    db = tmp_path / "memory.db"
+    assert journal(day="2026-11-23") == "Your journal has no entries on 2026-11-23."
+    assert not db.exists(), "reading the journal made a store"
+
+    written = {
+        "Early on the 23rd.": "2026-11-23T16:05:00+00:00",
+        "Late on the 23rd, here.": "2026-11-24T06:30:00+00:00",
+        "The 25th.": "2026-11-25T18:00:00+00:00",
+        **{f"Noon on the 23rd, number {n}.": f"2026-11-23T20:0{n}:00+00:00" for n in range(6)},
+    }
+    for text, created in written.items():
+        entry = _said(journal(text, signed_as=OPUS), "Journal ID: ")
+        _write(db, "UPDATE journal_entries SET created_at = ? WHERE id = ?", (created, entry))
+    before = _rows(db, "SELECT * FROM journal_entries ORDER BY id")
+
+    said = journal(day="2026-11-23", signed_as=OPUS)
+    assert said.startswith("Your journal on 2026-11-23 (this machine's day), 8 entries, newest first:"), said
+    assert "Late on the 23rd, here." in said and "Early on the 23rd." in said
+    assert all(f"number {n}." in said for n in range(6)), "a day's entries were cut to the last five"
+    assert "The 25th." not in said
+    assert "2026-11-23 22:30 PST, in_conversation: Yours (Opus 5.5)" in said, said
+    assert said.index("Late on the 23rd") < said.index("Early on the 23rd"), said
+
+    assert "The 25th." in journal(day="2026-11-25", signed_as=OPUS)
+    assert journal(day="2026-11-24") == "Your journal has no entries on 2026-11-24."
+    assert "YYYY-MM-DD" in journal(day="23 Nov")
+    assert journal("A new entry.", day="2026-11-23").startswith("day is for reading")
+    assert _rows(db, "SELECT * FROM journal_entries ORDER BY id") == before, "reading wrote"
+
+
+def test_recall_says_journal_rows_are_matches_and_where_a_day_is_listed():
+    recall = " ".join(_tool("mnemos_recall").description.split())
+    assert 'recall finds them by match, so to list a day\'s entries, use mnemos_journal(day="YYYY-MM-DD")' in recall
+    day = _tool("mnemos_journal").parameters["properties"]["day"]
+    assert day.get("default") == "" and day.get("type") == "string"
+
+
 def test_reading_the_journal_or_the_notes_never_creates_a_store(tmp_path, capsys):
     db = tmp_path / "nothing" / "memory.db"
     assert main(["journal", "--db-path", str(db)]) == 0
-    assert capsys.readouterr().out.strip() == "The journal is empty."
+    assert capsys.readouterr().out.strip().startswith(f"The journal is empty: there's no memory at {db} ")
     assert main(["notes", "--db-path", str(db)]) == 0
-    assert capsys.readouterr().out.strip() == "No notes yet."
+    assert capsys.readouterr().out.strip().startswith(f"No notes yet: there's no memory at {db} ")
     assert main(["notes", "--unread", "--json", "--db-path", str(db)]) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert main(["notes", "reply", "--db-path", str(db), "some-id", "hello"]) == 1
@@ -924,7 +980,7 @@ def test_no_tool_the_agent_calls_can_write_a_reply_or_set_a_kind_it_was_not_give
     assert not [name for name in SIMPLE_TOOL_NAMES if "reply" in name]
     properties = {tool: set(_tool(tool).parameters["properties"]) for tool in ("mnemos_journal", "mnemos_note")}
     assert properties == {
-        "mnemos_journal": {"text", "signed_as", "mood"},
+        "mnemos_journal": {"text", "signed_as", "mood", "day"},  # day only reads
         "mnemos_note": {"text", "kind", "signed_as", "in_reply_to"},
     }
     assert _tool("mnemos_note").parameters["required"] == ["text", "kind"]
@@ -1251,7 +1307,7 @@ def test_unread_notes_are_the_agents_notes_the_person_has_not_read(tmp_path, cap
     assert "The first note." in out and "The second note." in out and "(unread)" in out, out
     assert "My reply." not in out, "your own reply is not an unread note"
     assert main(["notes", "--unread", *base]) == 0
-    assert capsys.readouterr().out.strip() == "No unread notes."
+    assert capsys.readouterr().out.strip().startswith("No unread notes (the agent ")
     # The whole thread is still there, the agent's notes now read.
     assert main(["notes", *base]) == 0
     thread = capsys.readouterr().out
@@ -1325,11 +1381,11 @@ def test_a_v15_store_is_read_by_the_new_commands_without_being_migrated_or_chang
     before = hashlib.sha256(db.read_bytes()).hexdigest()
 
     assert main(["journal", "--db-path", str(db), *SCOPE_ARGS]) == 0
-    assert capsys.readouterr().out.strip() == "The journal is empty."
+    assert capsys.readouterr().out.strip() == f"The journal is empty (the agent nova, in {db})."
     assert main(["notes", "--json", "--db-path", str(db), *SCOPE_ARGS]) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert main(["notes", "--db-path", str(db), *SCOPE_ARGS]) == 0
-    assert capsys.readouterr().out.strip() == "No notes yet."
+    assert capsys.readouterr().out.strip() == f"No notes yet (the agent nova, in {db})."
     assert main(["doctor", "--db-path", str(db), *SCOPE_ARGS]) == 0
     assert "Mnemos Doctor" in capsys.readouterr().out
 

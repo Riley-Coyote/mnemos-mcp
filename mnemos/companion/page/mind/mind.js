@@ -25,7 +25,7 @@ import { Tissue } from '../engine/tissue.js';
 import { Room, parseRoute } from '../shared/room.js';
 import { nameRegions } from '../shared/regions.js';
 import { esc, at, clock, longDay, shortDay, ago, plural, words, firstLine, titleOf, temperature, tempWord, KIND, KIND_LONG, trailSentence,
-  forPerson, sameModel, modelName, AGENT, withAgent, visit, sinceThen, waiting } from '../shared/words.js';
+  forPerson, modelName, AGENT, withAgent, visit, sinceThen, waiting } from '../shared/words.js';
 import { tell, telling } from '../shared/tell.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1090,7 +1090,7 @@ function gpuPoll() {
 function verifyHTML(h) {
   if (!h) return '';
   const who = L.identity, out = [];
-  out.push(h.model && who.model && !sameModel(h.model, who.model)
+  out.push(h.guarded
     ? `<span class="flag">ran as ${esc(modelName(h.model))}; nothing it wrote was kept</span>` : `<span class="ok">ran as ${esc(h.modelName || who.name)}</span>`);
   if (h.practice) {
     if (h.check === 'rows') out.push(h.untouched === false ? '<span class="flag">left something in the real memory</span>' : '<span>real memory untouched</span>');

@@ -222,6 +222,11 @@ def _status_lines(h: hs.Harness, st: cn.Status) -> list[str]:
     lines.append("wakes with its memory: " + _hook_line(h, st.wake, h.wake, "wake"))
     lines.append("after compaction: " + _compaction_line(h, st))
     lines.append("memories for each message: " + _hook_line(h, st.cue, h.cue, "cue"))
+    if st.keep != "cannot":
+        lines.append(
+            "a reminder to keep what's worth keeping, once a session that kept nothing: "
+            + ("set" if st.keep == "set" else "not set (a Stop hook)")
+        )
     lines.append("upkeep between sessions: " + ("scheduled" if st.upkeep else "not scheduled"))
     lines.append("quiet hours: " + _hours_status(h, st))
     if st.borrowed is not None:
@@ -300,6 +305,9 @@ def _one(h: hs.Harness, args: argparse.Namespace) -> int:
     from .shared_memory import enabled
     _say("Shared memory: this agent can read and add to the machine's shared memory."
          if enabled() else "Shared memory: off for this server (MNEMOS_SHARED_MEMORY=off).")
+    words_only = _meaning_line()
+    if words_only:
+        _say(words_only)
     if h.key == "hermes":
         for line in [*_other_profiles(), *_sharing_a_memory(scope)]:
             _say(line)
@@ -384,6 +392,24 @@ def _one(h: hs.Harness, args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _meaning_line() -> str:
+    """One line when recall here would match words only, with how to turn
+    meaning on; ``""`` when it would match meaning too, or that can't be told
+    (``meaning_off`` looks at what is installed and loads nothing)."""
+    try:
+        from .interface.context_packet import TURN_MEANING_ON
+        from .store.embedding_index import meaning_off
+
+        reason = meaning_off()
+    except Exception:
+        return ""
+    if not reason:
+        return ""
+    how = TURN_MEANING_ON.get(reason)
+    fix = f"To turn it on: {how}" if how else "mnemos doctor says why"
+    return f"Meaning search: off here, so recall will match words only. {fix}"
+
+
 def _rerun(h: hs.Harness, args: argparse.Namespace) -> str:
     """The command that was run, with --write: every flag given kept, the
     hours' and the scope's among them, so running it does what the preview
@@ -397,7 +423,7 @@ def _rerun(h: hs.Harness, args: argparse.Namespace) -> str:
         words += ["--name", args.name]
     if getattr(args, "profile", None):
         words += ["--profile", args.profile]
-    for flag in ("--no-prompt", "--no-upkeep", "--hours", "--no-hours", "--agent-safe"):
+    for flag in ("--no-prompt", "--no-stop", "--no-upkeep", "--hours", "--no-hours", "--agent-safe"):
         if getattr(args, flag[2:].replace("-", "_"), False):
             words.append(flag)
     return shlex.join([*words, "--write"])
@@ -535,12 +561,16 @@ def _plan(h: hs.Harness, st: cn.Status, args) -> list[tuple[str, object]]:
     if st.mcp != "set":
         steps.append((f"add the Mnemos server to {h.label}", lambda: _add_server(h, scope, name, mnemos)))
     wants_cue = h.cue_event is not None and not getattr(args, "no_prompt", False)
+    wants_keep = h.stop_event is not None and not getattr(args, "no_stop", False)
     if h.key == "openclaw":
         if st.wake != "set":
             steps.append(("add the wake as an OpenClaw bootstrap hook (mnemos-wake)",
                           lambda: _openclaw_hook(scope, mnemos)))
-    elif h.installs_hooks and (st.wake != "set" or (wants_cue and st.cue != "set")):
-        what = "the wake" + (" and the cue" if wants_cue else "")
+    elif h.installs_hooks and (
+        st.wake != "set" or (wants_cue and st.cue != "set") or (wants_keep and st.keep != "set")
+    ):
+        hooks = ["the wake", *(["the cue"] if wants_cue else []), *(["the keep reminder"] if wants_keep else [])]
+        what = hooks[0] if len(hooks) == 1 else ", ".join(hooks[:-1]) + " and " + hooks[-1]
         steps.append((f"add {what} to {h.label}'s hooks", lambda: _hooks(h, scope, args)))
         if h.key == "claude-code":
             return steps  # its hooks step schedules upkeep and says whether the quiet hours are on
@@ -623,6 +653,7 @@ def _hooks(h: hs.Harness, scope, args) -> tuple[bool, str]:
         hooks_command="install", client=h.key, agent_id=scope.agent_id, person_id=None,
         project_scope=None, db_path=_db(scope), timeout=15, settings=None, write=True,
         no_prompt=bool(getattr(args, "no_prompt", False)), prompt=False,
+        no_stop=bool(getattr(args, "no_stop", False)),
         # Claude Code's own hooks step also schedules upkeep and says whether the
         # quiet hours are on (it turns none on); for the others connect does upkeep once.
         no_upkeep=h.key != "claude-code" or bool(getattr(args, "no_upkeep", False)),

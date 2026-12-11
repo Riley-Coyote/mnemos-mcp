@@ -174,6 +174,7 @@ def _env(folder: Path, session: str = "") -> dict[str, str]:
         "HOME": str(_home(folder)),
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "MNEMOS_DISABLE_DOTENV": "1",
+        "MNEMOS_WORDS_ONLY_NOTICE": "off",
         "PYTHONPATH": ":".join(sys.path),
     }
     if session:
@@ -354,7 +355,9 @@ def test_the_tool_descriptions_carry_the_mark_and_the_instructions_do_not():
     # say; 1,891 since the agent's earlier versions are the agent, paid for by
     # folding the line about introducing oneself into the one about signing;
     # 1,890 since what leaves the machine names the quiet hours (WP-M15a),
-    # in one character fewer than the line it replaced. Advanced mode adds
+    # in one character fewer than the line it replaced; 1,888 since an agent
+    # the human named signs with its name, paid for by leaving "as your
+    # system prompt gives it" to the signed_as descriptions. Advanced mode adds
     # 156 characters to these, so they can grow by two at most: its
     # instructions must fit in 2,048 too.)
     assert len(SERVER_INSTRUCTIONS) == 1890
