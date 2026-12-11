@@ -153,8 +153,9 @@ From quippy-dev (#13), written on 0.6.7 and fitted to the hours as they are now.
   `MNEMOS_WAKE=light`, which its server is given: the replies, questions and notes waiting for
   the person's next session stay waiting.
 - **The page reads its trail.** Codex's memory calls and its closing words show in the dream's
-  record on the page, as Claude Code's do. Codex reports tokens only when a turn ends, so a turn
-  can pass the ceiling before it stops; the time limit stops Codex and everything it started.
+  record on the page, as Claude Code's do. Codex reports tokens only when its turn ends, so the
+  token ceiling can't stop a Codex dream: one that goes past it says so in its record, and the
+  time limit is its bound, stopping Codex and everything it started.
   The record keeps the model asked for with `model_verified: false`, since Codex doesn't say
   which model served it.
 

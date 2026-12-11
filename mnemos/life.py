@@ -1084,7 +1084,9 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
            runner="claude-code"):
     """Run the hour's command and read what it streams: its usage, the web
     it used, and whether it ran as the model it was started as. It is
-    stopped at the time limit or the token ceiling.
+    stopped at the time limit or the token ceiling. Codex says what its
+    turn used only when the turn ends, so for a Codex dream the time limit
+    is the only bound: one that went past the ceiling is recorded so.
 
     A Codex dream's events are read through ``codex_dream.Events``, which
     stops the run at the first thing it does that isn't its memory's
@@ -1100,6 +1102,7 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
     result = None
     model = hour if codex else ""
     seen_model = None
+    past_ceiling = False
     last_synthetic = ""
     stopped = []
     stop_lock = threading.Lock()
@@ -1173,10 +1176,10 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                 elif event.get("type") == "result":
                     result = event
                     if codex:
-                        # Codex says what a turn used only when it ends.
+                        # Codex says what a turn used only when it ends, so
+                        # the ceiling can't stop it: going past is recorded.
                         used = event.get("usage") or {}
-                        if used.get("input_tokens", 0) + used.get("output_tokens", 0) > max_tokens:
-                            stop("tokens")
+                        past_ceiling = used.get("input_tokens", 0) + used.get("output_tokens", 0) > max_tokens
             rc = proc.wait()
         finally:
             if proc.poll() is None:
@@ -1209,6 +1212,9 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
         status, reason = "failed", f"claude exited with code {rc}: " + (folder / "stderr.txt").read_text()[-400:].strip()
     else:
         status, reason = "failed", "codex ended without a result." if codex else "claude ended without a result."
+    if status == "done" and not reason and past_ceiling:
+        reason = (f"Went past the token ceiling ({max_tokens:,}): Codex reports tokens only "
+                  "when its turn ends.")
     if status == "done" and not reason and last_synthetic:
         reason = "Claude Code said: " + _line(last_synthetic)
     outcome = {

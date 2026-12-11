@@ -190,9 +190,10 @@ newer, and a managed policy that doesn't require a tool, hook or model catalog
 the dream turns off; otherwise nothing runs and nothing changes. MCP servers
 registered at the system level can still be inherited. If the dream does
 anything but use its memory's tools, it is stopped, and what it wrote is
-discarded. Codex reports tokens only when a turn ends, counting uncached input
-and output, so a turn can pass the ceiling before it stops; the time limit stops
-Codex and everything it started. Its record keeps the model asked for with
+discarded. Codex reports tokens only when its turn ends, counting uncached input
+and output, so the token ceiling can't stop a Codex dream: one that goes past it
+says so in its record, and the time limit is its bound, stopping Codex and
+everything it started. Its record keeps the model asked for with
 `model_verified: false`: Codex's events don't say which model served it.
 
 **Other agents.** Mnemos runs no hour for any agent but Claude Code, and Codex's

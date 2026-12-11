@@ -458,3 +458,16 @@ def test_native_cli_tool_boundary_and_scoped_mcp_write(ready, monkeypatch):
         "read_mcp_resource",
         "request_user_input",
     }
+
+
+def test_a_dream_past_the_token_ceiling_says_codex_couldnt_be_stopped_there(ready):
+    # Codex reports what its turn used only when the turn ends (35 uncached
+    # tokens here), so the ceiling can't stop it: the dream is done, and its
+    # record says it went past, not that it was stopped.
+    db, _home = ready
+    record = run(db, max_tokens=10)
+    assert record["status"] == "done", record
+    assert record["reason"] == (
+        "Went past the token ceiling (10): Codex reports tokens only when its turn ends."
+    )
+    assert len(record["journal_ids"]) == 1

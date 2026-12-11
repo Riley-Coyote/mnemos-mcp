@@ -913,8 +913,9 @@ the shell and patch tools; every host tool feature is off, and its one MCP
 server is Mnemos, scoped to this memory, with only the dream's memory tools
 enabled and shared memory off. It wakes light, as Claude Code's dream does. If
 it does anything but use its memory's tools, it is stopped and what it wrote is
-discarded. Codex reports tokens only when a turn ends, so a turn can pass the
-ceiling before it stops; the time limit stops Codex and everything it started.
+discarded. Codex reports tokens only when its turn ends, so the token ceiling
+can't stop a Codex dream: one that goes past it says so in its record, and the
+time limit is its bound, stopping Codex and everything it started.
 Codex's events don't say which model served the run, so its record keeps the
 model asked for with `model_verified: false`. A dream that writes nothing has
 still run.
