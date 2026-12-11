@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-11)
 
 What two agents living in Mnemos found in their first week, and what their people asked. Rowan
 runs its hours through another kind of model, behind a gateway, under a name its person gave it,
@@ -8,6 +8,16 @@ and wrote a report from the inside; Cael runs in Claude Code on WSL2. Most of it
 thing, in Rowan's words "state that changes silently": a setting that never arrived, a name
 overwritten by the thing meant to establish it, a page that guessed when the record knew. So the
 silent things now say so.
+
+From outside, three more: Codex can run an agent's dream, and each memory keeps the project and
+chat it came from (both from quippy-dev, #13 and #14), and `mnemos uninstall` takes Mnemos out of
+one agent at a time (#17).
+
+This is 0.8.0 and not 0.7.1 because two things change under an existing install: `mnemos
+uninstall --write` on its own no longer removes anything, and the store moves to schema 20, which
+0.7.0 keeps writing to but no longer maintains. Sessions keep the code they started with, so
+restart them after updating. The Hermes plugin moves with it (`mnemos-continuity>=0.8.0,<0.9`); a
+plugin pinned at 0.7.0 keeps `<0.8`, so Hermes installs 0.8.0 only once its catalog pin moves.
 
 ### A mind with a name of its own
 
