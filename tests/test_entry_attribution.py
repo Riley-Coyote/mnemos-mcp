@@ -462,3 +462,22 @@ def test_enriched_hook_registers_origin_and_missing_store_stays_missing(tmp_path
         assert json.loads(rows[0][0])["project_id"] == "p1"
     finally:
         runtime.close()
+
+
+def test_codex_helper_leaves_an_oversized_global_state_unread(tmp_path, monkeypatch):
+    from mnemos.integrations import codex_origin
+
+    payload = {"session_id": FIRST, "cwd": "/work/mnemos"}
+    state = {
+        "local-projects": {"p1": {"name": "Mnemos"}},
+        "thread-project-assignments": {FIRST: {"projectKind": "local", "projectId": "p1"}},
+    }
+    words = json.dumps(state)
+    (tmp_path / ".codex-global-state.json").write_text(words)
+    monkeypatch.setattr(codex_origin, "GLOBAL_STATE_MAX_BYTES", len(words))
+    assert enrich_payload(payload, tmp_path)["mnemos_origin"]["project_id"] == "p1"
+
+    monkeypatch.setattr(codex_origin, "GLOBAL_STATE_MAX_BYTES", len(words) - 1)
+    enriched = enrich_payload(payload, tmp_path)
+    assert enriched["mnemos_origin"]["thread_id"] == FIRST
+    assert "project_id" not in enriched["mnemos_origin"]

@@ -13,6 +13,10 @@ With no dedicated provider configured, Mnemos:
 - scopes memory by agent, person, and project
 - avoids OpenRouter, Anthropic, OpenAI, and OpenClaw requirements
 - does not read arbitrary files or browser history
+- with `--codex-origin`, which `mnemos hooks install codex` writes, its Codex
+  hooks read Codex's local state (`state_5.sqlite`, and its global state file
+  `.codex-global-state.json` up to 16 MiB, under `CODEX_HOME`) read-only, to
+  label which project a chat belongs to; nothing of it leaves the machine
 - does not transmit memory data over the network, except through your own
   Claude Code (or Codex, for the dream) in the quiet hours, when they're on, or through another agent's
   own model when you hand it an hour or ask its scheduler to ([Quiet Hours](#quiet-hours)),

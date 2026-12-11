@@ -25,6 +25,11 @@ from mnemos.attribution import clean_origin, hook_origin
 
 logger = logging.getLogger(__name__)
 
+# The most of Codex's global state file a hook reads (one is about 2 MB on a
+# machine with long use). A bigger one is left unread: the chat's project
+# stays unknown, and the hook runs as it would without it.
+GLOBAL_STATE_MAX_BYTES = 16 * 1024 * 1024
+
 
 def enrich_payload(payload: dict[str, Any], home: Path) -> dict[str, Any]:
     """Return hook data with an origin snapshot from explicit assignments."""
@@ -56,7 +61,11 @@ def enrich_payload(payload: dict[str, Any], home: Path) -> dict[str, Any]:
     # Read the exact assignment, never match a project's rootPaths against cwd.
     if not origin.get("project_id"):
         try:
-            state = json.loads((home / ".codex-global-state.json").read_text())
+            with (home / ".codex-global-state.json").open("rb") as source:
+                raw = source.read(GLOBAL_STATE_MAX_BYTES + 1)
+            if len(raw) > GLOBAL_STATE_MAX_BYTES:
+                raise ValueError("Codex's global state is too large to read in a hook.")
+            state = json.loads(raw)
             assignment = state.get("thread-project-assignments", {}).get(thread)
             if isinstance(assignment, dict) and assignment.get("projectKind") == "local":
                 project_id = assignment.get("projectId")
