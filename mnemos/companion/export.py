@@ -417,7 +417,20 @@ def guarded(record: dict) -> bool:
 def _blocks(event: dict) -> list[dict]:
     message = event.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+    if isinstance(content, list):
+        return [b for b in content if isinstance(b, dict)]
+    item = event.get("item")
+    if (event.get("type") == "item.completed" and isinstance(item, dict)
+            and item.get("type") == "mcp_tool_call" and item.get("status") == "completed"):
+        # A Codex dream's stream: a completed call to a memory tool and what
+        # it answered come as one item, read here as Claude Code's two blocks.
+        return [
+            {"type": "tool_use", "id": item.get("id"),
+             "name": f"mcp__{item.get('server', '')}__{item.get('tool', '')}",
+             "input": item.get("arguments")},
+            {"type": "tool_result", "tool_use_id": item.get("id"), "content": item.get("result")},
+        ]
+    return []
 
 
 def _events(folder: Path) -> list[dict]:
@@ -443,6 +456,12 @@ def _last_words(events: list[dict]) -> str:
     for event in events:
         if event.get("type") == "result" and isinstance(event.get("result"), str):
             said = event["result"]
+        elif event.get("type") == "item.completed":
+            # A Codex dream's: its last message.
+            item = event.get("item")
+            if (isinstance(item, dict) and item.get("type") == "agent_message"
+                    and isinstance(item.get("text"), str)):
+                said = item["text"]
     return said
 
 
@@ -827,7 +846,9 @@ class Exporter:
         machine now (``state.hours_now``), ``cant`` saying why none can be
         turned on here, when none can, and ``via``, the host of the endpoint
         the hours reach their model through (``state.hours_via``), or ``""``
-        on the person's Claude plan.
+        on the person's Claude plan. ``runner`` is who runs them
+        (``state.hour_runner``: ``{"runner", "model"}``), which Settings
+        shows and says how to change.
 
         Served from inside Hermes: ``{"where": "hermes", "hours": {kind: {"at",
         "on", "online", "limited", "made_by"} or None}}``, each hour as
@@ -848,15 +869,18 @@ class Exporter:
 
             hours = state.hours_now(self.scope.agent_id)
             via = state.hours_via()
+            runner = state.hour_runner(self.scope.agent_id)
             cant = None
             if scheduler.detect_backend() == "unsupported":
                 cant = cli._NO_SCHEDULER
-            elif not scheduler.find_claude():
+            elif runner["runner"] == "codex" and not scheduler.find_codex():
+                cant = f"The dream can't be turned on here: {cli._NO_CODEX}."
+            elif runner["runner"] != "codex" and not scheduler.find_claude():
                 cant = f"None can be turned on here: {cli._NO_CLAUDE}."
         except Exception:
             logger.debug("could not read the quiet hours", exc_info=True)
             return {"where": "here", "hours": None, "cant": None, "via": ""}
-        return {"where": "here", "hours": hours, "cant": cant, "via": via}
+        return {"where": "here", "hours": hours, "cant": cant, "via": via, "runner": runner}
 
     def export(self, now: datetime | None = None) -> tuple[dict, dict]:
         """The page's two documents, ``(life, memories)``. Writes nothing."""

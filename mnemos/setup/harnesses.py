@@ -79,8 +79,9 @@ class Hours:
 
     Every agent can have an hour handed to it (``life --handoff``, which
     needs no command of Mnemos's and no particular model). Two can schedule
-    it with their own scheduler. Claude Code alone has Mnemos run the hour,
-    walled in (``life.py``). ``vendor`` is who sees what the agent thinks
+    it with their own scheduler. Mnemos runs the hours itself, walled in
+    (``life.py``), through Claude Code, all three, and through Codex, the
+    dream alone (``codex_dream.py``). ``vendor`` is who sees what the agent thinks
     over in an hour; ``cost`` is what an hour spends, in the words the first
     session says. Off unless the person says yes."""
 
@@ -180,7 +181,7 @@ CODEX = Harness(
     label="Codex",
     command="codex",
     level=INSTALLS,
-    version="0.166",
+    version="0.167",
     mcp=Ability(True, "codex mcp add (writes ~/.codex/config.toml)", SAW),
     wake=Ability(
         True,
@@ -197,21 +198,25 @@ CODEX = Harness(
     hours=Hours(
         vendor="OpenAI",
         cost=(
-            "no hour runs by itself in Codex: it has no scheduler Mnemos uses, and Mnemos "
-            "can't wall a Codex run in. If they ask you to take one, you take it inside the "
-            "session, on that session's model, so it spends what the session spends and what "
-            "you think over in it goes to OpenAI, as your sessions do"
+            "Codex can run your dream by itself, a short time each night over your memory, "
+            "walled in to your memory's own tools, if they choose it (mnemos hours runner codex "
+            "--write, then mnemos hours on dream --write). It runs on their Codex account, so it "
+            "uses some of its usage, and what you think over in it goes to OpenAI. Your own hour "
+            "and our hour don't run by themselves in Codex: if they ask you to take one, you take "
+            "it inside the session, on that session's model, so it spends what the session spends "
+            "and what you think over in it goes to OpenAI, as your sessions do"
         ),
         runner=Runner(
             command="codex exec",
-            flags="--sandbox read-only --ignore-user-config --ephemeral",
-            mcp="-c mcp_servers.mnemos.command=... (from its help; not run)",
-            walled=None,
-            proof=UNTESTED,
-            why=(
-                "its help says --sandbox sets the policy for shell commands it runs, so the "
-                "shell stays; no flag removes it, or the file and web tools"
+            flags=(
+                "--sandbox read-only --ignore-user-config --ignore-rules --ephemeral, every host "
+                "tool feature off, and a model catalog from Codex's own with the shell and patch "
+                "tools taken out"
             ),
+            mcp="a required, scoped mcp_servers.mnemos with only the dream's memory tools enabled",
+            walled=True,
+            proof=SAW,
+            why="the dream only: its own hour and our hour need files and a shell, so they're handed over",
         ),
     ),
     then=("In Codex, open /hooks and approve the Mnemos hooks: Codex skips hooks nobody reviewed.",),
@@ -219,7 +224,11 @@ CODEX = Harness(
     markers=(),
     wake_event="SessionStart",
     cue_event="UserPromptSubmit",
-    notes=("Not run with a model here: its login was not safe to use unattended.",),
+    notes=(
+        "The dream runs through codex exec (codex_dream.py); a run that does anything but use "
+        "its memory's tools is stopped, and what it wrote is discarded. Checked with Codex 0.167 "
+        "against a local fixture provider, not with a paid model.",
+    ),
 )
 
 GROK = Harness(

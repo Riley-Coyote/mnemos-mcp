@@ -124,6 +124,40 @@ silent things now say so.
 - **The docs** no longer say the hooks "make sure" the agent keeps its memory; they say the hooks
   only bring memory in, and that meaning search needs the extra and the download.
 
+### Codex runs the dream
+
+From quippy-dev (#13), written on 0.6.7 and fitted to the hours as they are now.
+
+- **Codex can run an agent's dream.** Until now Mnemos ran quiet hours only through Claude Code,
+  because no other agent's flags were shown to wall a run in. `codex exec` now can be, for the
+  dream: none of the person's Codex config, rules or hooks, read-only and ephemeral, every host
+  tool feature off, a model catalog made from Codex's own entry that keeps the model's
+  instructions and takes out its shell and patch tools, and one MCP server, Mnemos, scoped to the
+  memory, with only the dream's memory tools and shared memory off. A dream that does anything
+  else is stopped and what it wrote discarded. It runs on the person's Codex account, so what
+  the agent thinks over in it goes to OpenAI. It needs Codex 0.167 or newer.
+- **Chosen per agent.** `mnemos hours runner codex [--model ID] --write` keeps it in the agent's
+  `choice.json`, and `mnemos hours runner claude-code --write` goes back; without `--write` it
+  says what would change and what it costs. Codex runs only the dream, so choosing it turns its
+  own hour and our hour off, `mnemos hours on mine` (or `ours`) is refused with what to do
+  instead, and `mnemos hours on all` is the dream. A dream that's on is scheduled again through
+  the runner chosen; switching turns nothing on, and turning the hours off keeps the choice.
+  Codex is asked first, reading only: its version, the model's cached catalog entry and its
+  managed policy. If it can't run the dream, nothing changes. The page's Settings shows which
+  runs them and the command to change it.
+- **Its model.** `mnemos life --model` (the dream's job carries the one chosen), then
+  `MNEMOS_HOUR_MODEL`, then the Codex model chosen for the agent, then the memory's own when it
+  isn't Claude. A memory that's mostly Claude's, or empty, needs one chosen. `mnemos hours model`
+  stays Claude Code's.
+- **It wakes light.** A Codex dream has no SessionStart hook, so `mnemos_context` now honors
+  `MNEMOS_WAKE=light`, which its server is given: the replies, questions and notes waiting for
+  the person's next session stay waiting.
+- **The page reads its trail.** Codex's memory calls and its closing words show in the dream's
+  record on the page, as Claude Code's do. Codex reports tokens only when a turn ends, so a turn
+  can pass the ceiling before it stops; the time limit stops Codex and everything it started.
+  The record keeps the model asked for with `model_verified: false`, since Codex doesn't say
+  which model served it.
+
 ## 0.7.0 (2026-11-24)
 
 Quiet hours are off until you choose them, one at a time, and an hour goes online only if you

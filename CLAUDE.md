@@ -174,11 +174,14 @@ configured, or the quiet hours are on: then the agent thinks over its memory
 through the person's own Claude Code, as the memory's own model of any maker
 (Claude on the person's plan, or another model through the endpoint their
 Claude Code is set to use; `hour_mind` and `endpoint_env` in
-`mnemos/life.py` and `mnemos/setup/state.py`), or, for another agent, in its own session
+`mnemos/life.py` and `mnemos/setup/state.py`), or through their Codex for the
+dream alone, when they chose it for that agent (`mnemos hours runner codex`;
+`codex_mind` in `mnemos/life.py`, `mnemos/codex_dream.py`), or, for another agent, in its own session
 when an hour is handed to it (`mnemos life --handoff`) or its own cron wakes it
-(`mnemos connect hermes|openclaw --hours`). Mnemos runs a quiet hour only for
-Claude Code, walled in (`mnemos/life.py`); every other agent's flags failed or
-were not shown to wall a run in (`Runner` in `mnemos/setup/harnesses.py`)
+(`mnemos connect hermes|openclaw --hours`). Mnemos runs all three quiet hours
+for Claude Code and the dream for Codex, walled in (`mnemos/life.py`); Codex's
+other two hours are handed over, and every other agent's flags failed or were
+not shown to wall a run in (`Runner` in `mnemos/setup/harnesses.py`)
 (`docs/privacy-security.md`, "Quiet Hours").
 
 ---

@@ -300,12 +300,13 @@ instructions have it call `mnemos_context` first, and the first session says
 so in so many words. Upkeep between sessions (memories fading, links forming)
 is scheduled for every agent `connect` sets up. The quiet hours (an hour of its
 own, the day's work, the night's dream) are different for each agent, because
-only Claude Code can be run walled in to its memory's tools:
+only Claude Code can be run walled in to its memory's tools for all three, and
+Codex for the dream:
 
 | Agent | Quiet hours |
 |---|---|
 | Claude Code | Mnemos runs them, walled in; each off until you turn it on (`mnemos hours`). Thoughts go to Anthropic, on your Claude plan, or to whoever serves the model your Claude Code reaches through an endpoint |
-| Codex | Handed over in a session; Mnemos runs none: its flags leave the shell (not tested). Goes to OpenAI |
+| Codex | Mnemos runs the dream, walled in, once you choose it (`mnemos hours runner codex --write`); its own hour and our hour are handed over in a session. Goes to OpenAI, on your Codex account |
 | Grok | Handed over in a session; Mnemos runs none: its flags did not wall a run in (saw it). Goes to xAI |
 | Gemini CLI | Handed over in a session; Mnemos runs none (not tested). Goes to Google |
 | Hermes | Three jobs in its own cron, off unless you ask (saw it, in a throwaway home). Goes to the provider Hermes uses |
@@ -320,8 +321,8 @@ not walled in the way Claude Code's hours are: the agent has its usual tools,
 and the hour's words ask it to keep to what the hour is for. An hour taken in a
 session spends what that session spends. `mnemos connect hermes --hours --write`
 (or `openclaw`) schedules the three hours in that agent's own cron; each job's
-reply goes nowhere. Nothing is scheduled for any agent but Claude Code unless you
-ask.
+reply goes nowhere. Nothing is scheduled for any agent but Claude Code and Codex
+unless you ask.
 
 Two things worth knowing:
 
@@ -833,6 +834,50 @@ what it would change and changes nothing. `mnemos daemon install --hours
 and `--dream-at` set others), and `mnemos daemon uninstall --hours --write`
 turns all three off; upkeep stays.
 
+#### Codex runs the dream
+
+Codex can run the dream instead of Claude Code, and only the dream. It is
+chosen for one agent at a time, and kept in its `choice.json` with the Codex
+model, when you choose one:
+
+```bash
+mnemos hours runner codex --model YOUR_MODEL_ID   # what it would change, and what it costs
+mnemos hours runner codex --model YOUR_MODEL_ID --write
+mnemos hours on dream --write                      # switching turns nothing on
+mnemos life --hour dream --runner codex --dry-run  # what tonight's dream would be given, and its command
+mnemos hours runner claude-code --write            # back to Claude Code, for all three
+```
+
+It runs `codex exec` on your Codex account, so what the agent thinks over in
+the dream goes to OpenAI. While Codex runs them, its own hour and our hour
+can't be turned on (`mnemos hours on all` is the dream), and choosing Codex
+turns them off when they're on; they can still be handed to a session
+(`--handoff`). A dream that's on is scheduled again, through the runner you
+chose. Before anything changes, Codex is asked, reading only, whether it can
+run one: it needs Codex 0.167 or newer, the model in Codex's cached catalog
+(`models_cache.json` in `CODEX_HOME`, `~/.codex` by default: run Codex once with
+the model first), and a managed policy that doesn't require the tools a dream
+turns off. If it can't, nothing changes. Turning the hours off keeps the choice.
+
+The model Codex runs is the first of: `mnemos life --model` (the dream's job
+carries the one you chose), `MNEMOS_HOUR_MODEL`, the one you chose with
+`mnemos hours runner codex --model`, and the memory's own model when it isn't
+Claude. A memory that is mostly Claude's, or one with nothing signed yet, needs
+one chosen. `mnemos hours model` is Claude Code's, and Codex never reads it.
+
+The dream is walled in by Codex's own flags (`--ignore-user-config`,
+`--ignore-rules`, `--sandbox read-only`, `--ephemeral`) and a model catalog made
+from Codex's own entry for the model, which keeps its instructions and takes out
+the shell and patch tools; every host tool feature is off, and its one MCP
+server is Mnemos, scoped to this memory, with only the dream's memory tools
+enabled and shared memory off. It wakes light, as Claude Code's dream does. If
+it does anything but use its memory's tools, it is stopped and what it wrote is
+discarded. Codex reports tokens only when a turn ends, so a turn can pass the
+ceiling before it stops; the time limit stops Codex and everything it started.
+Codex's events don't say which model served the run, so its record keeps the
+model asked for with `model_verified: false`. A dream that writes nothing has
+still run.
+
 An hour works in its studio (`~/.mnemos/studio/<agent>`) and is given no other
 folder unless Mnemos's config names it, in `life.read_dirs`: each folder
 relative to your home or absolute, to read and never to write. An hour stops
@@ -852,7 +897,8 @@ the hour's record says why. In `~/.mnemos/config.json`:
 
 Each hour's job carries what a background job lacks: the `claude` command's
 folder on its PATH, and both commands' full paths (`MNEMOS_CLAUDE_BIN`,
-`MNEMOS_LIFE_MNEMOS_BIN`), found when you install. It runs in `~/.mnemos`.
+`MNEMOS_LIFE_MNEMOS_BIN`), found when you install; with Codex, the `codex`
+command's (`MNEMOS_CODEX_BIN`), and `CODEX_HOME` when it is set. It runs in `~/.mnemos`.
 Installed under a HOME that isn't your account's own (an app's, say), every
 job carries that HOME too, so it runs where it was installed, and
 `mnemos daemon uninstall` run under the same HOME finds it.
@@ -953,6 +999,7 @@ mnemos daemon install                 # Preview scheduled upkeep
 mnemos daemon install --write         # Schedule it (launchd/systemd/crontab)
 mnemos daemon install --hours --write # Schedule upkeep and all three quiet hours
 mnemos hours                          # The quiet hours, each on or off; `hours on|off HOUR --write` changes one
+mnemos hours runner codex --write     # Codex runs the dream (and only the dream); `claude-code` for all three
 mnemos daemon status                  # What is scheduled right now
 mnemos daemon uninstall --hours --write  # Remove only the quiet hours
 mnemos daemon uninstall --write       # Remove all of it

@@ -352,7 +352,8 @@ def main(argv: list[str] | None = None) -> int:
     p_life.add_argument("--dry-run", action="store_true",
                         help="Print what would be gathered and run, and run nothing")
     p_life.add_argument("--config-dir",
-                        help="Which Claude login pays, e.g. ~/.claude-2 (sets CLAUDE_CONFIG_DIR for the hour)")
+                        help="Which login pays: Claude's, e.g. ~/.claude-2 (CLAUDE_CONFIG_DIR), "
+                             "or with --runner codex, Codex's (CODEX_HOME)")
     p_life.add_argument("--store-copy", action="store_true",
                         help="Run the hour on a copy of the store; the live store is not touched")
     p_life.add_argument("--max-minutes", type=float)
@@ -361,8 +362,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print the hour's prompt for the agent to take in its own session, "
                              "run nothing, and record the hour. Needs no claude; works for any agent")
     p_life.add_argument("--runner", default="claude-code", metavar="AGENT",
-                        help="Whose command runs the hour built in. Only claude-code does; "
-                             "any other agent has the hour handed to it (--handoff)")
+                        help="Whose command runs the hour built in: claude-code runs all three, "
+                             "codex only the dream; any other agent has the hour handed to it "
+                             "(--handoff)")
+    p_life.add_argument("--model", default=None, metavar="ID",
+                        help="With --runner codex: the model Codex runs the dream with (else "
+                             "MNEMOS_HOUR_MODEL, the one chosen with mnemos hours runner, or its "
+                             "memory's own when that isn't Claude). With --handoff: whose questions "
+                             "it gives")
 
     # ── notes ──
     p_notes = sub.add_parser(
@@ -958,8 +965,9 @@ def main(argv: list[str] | None = None) -> int:
             "hour (mine), half an hour for the day's work (ours) and a short dream each "
             "night (dream). Each is off until you turn it on. They run Claude Code on its "
             "own, on your Claude plan or through the model endpoint your Claude Code is set "
-            "to use, with any model it reaches. Without --write, on, off, keep and model only "
-            "say what they would change."
+            "to use, with any model it reaches; or Codex runs the dream alone, on your Codex "
+            "account (mnemos hours runner codex). Without --write, on, off, keep, model and "
+            "runner only say what they would change."
         ),
     )
     _scope_options(p_hours)
@@ -1001,6 +1009,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     _scope_options(_p)
     _p.add_argument("model", metavar="MODEL", help="A model id, as Claude Code's --model takes it, or auto")
+    _p.add_argument("--write", action="store_true",
+                    help="Make the change instead of saying what it would be")
+    _p = hours_sub.add_parser(
+        "runner",
+        help="Choose who runs this agent's hours: claude-code (all three) or codex (the dream only)",
+        description=(
+            "Who runs this agent's quiet hours. claude-code runs all three, as they always "
+            "have. codex runs only the dream, through `codex exec`, walled in to its memory's "
+            "own tools, on your Codex account: it uses some of its usage, and what it thinks "
+            "over goes to OpenAI. Choosing codex turns its own hour and our hour off when "
+            "they're on, and turns nothing on. It needs Codex 0.167 or newer, and the model "
+            "in Codex's cached catalog (run Codex once with it). Without --write, it only says "
+            "what it would change."
+        ),
+    )
+    _scope_options(_p)
+    _p.add_argument("runner", metavar="RUNNER", help="claude-code or codex")
+    _p.add_argument("--model", default=None, metavar="ID",
+                    help="With codex: the model Codex runs the dream with, or auto for its "
+                         "memory's own (when that isn't Claude)")
     _p.add_argument("--write", action="store_true",
                     help="Make the change instead of saying what it would be")
 
@@ -1474,10 +1502,13 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
         # upkeep again with this mnemos, so the hours run this one too: the
         # same program as the upkeep, as it is once this is done.
         on = command == "install"
+        # With the Codex runner only the dream runs: install turns it on, and
+        # the other two off (``_codex_only_dream``).
+        codex = on and _state.hour_runner(_cli_scope(args).agent_id)["runner"] == "codex"
         hour_plan = _hours_plan(
-            args, {kind: on for kind in _state.HOUR_KINDS},
+            args, {kind: on and not (codex and kind != "dream") for kind in _state.HOUR_KINDS},
             at={kind: when for kind, when in zip(_state.HOUR_KINDS, (mine_at, ours_at, dream_at))
-                if when},
+                if when and not (codex and kind != "dream")},
             refresh=on, follow_upkeep=not on,
         )
     blueprint = hour_plan["blueprint"] if hour_plan and "blueprint" in hour_plan else _blueprint(args)
@@ -1509,39 +1540,54 @@ def _blueprint(
     dream_at: tuple[int, int] | None = None,
     backend: str | None = None,
     jobs_mnemos: dict | None = None,
+    runner: str | None = None,
+    codex_model: str | None = None,
 ) -> dict:
     """What would be scheduled for this command's scope (``scheduler.plan``).
 
-    With ``hours``, the quiet hours' environment is found now, the claude
-    command and the Claude login, because a job started in the background
-    finds neither. Without a claude command they can't be scheduled
-    (``hours_ready`` is false). The hours run the mnemos in ``jobs_mnemos``
-    (``scheduler.background_mnemos``) when it is given, with the PATH it
-    carries; else this command's own, as the upkeep does."""
+    With ``hours``, the quiet hours' environment is found now, the hours'
+    command and its login, because a job started in the background finds
+    neither: the claude command and the Claude login, or with the Codex
+    runner the codex command and its CODEX_HOME. Without that command they
+    can't be scheduled (``hours_ready`` is false). The hours run the mnemos
+    in ``jobs_mnemos`` (``scheduler.background_mnemos``) when it is given,
+    with the PATH it carries; else this command's own, as the upkeep does.
+
+    ``runner`` and ``codex_model`` are who runs the hours and Codex's model
+    (``state.hour_runner``), the ones kept for this agent when not given.
+    The blueprint says them as ``runner`` and ``codex_model``."""
     from .setup import scheduler
 
     scope = _cli_scope(args)
+    kept = _state.hour_runner(scope.agent_id)
+    runner = runner or kept["runner"]
+    codex_model = kept["model"] if codex_model is None else codex_model
+    codex = runner == "codex"
     mnemos_command = _mnemos_command()
     hours_mnemos = (jobs_mnemos or {}).get("command") or mnemos_command
     hour_env = None
     if hours:
-        claude = scheduler.find_claude()
-        if claude:
+        command = scheduler.find_codex() if codex else scheduler.find_claude()
+        if command:
             hour_env = scheduler.hour_environment(
-                claude_bin=claude,
+                claude_bin=command,
                 mnemos_command=hours_mnemos,
-                config_dir=os.environ.get("CLAUDE_CONFIG_DIR") or None,
+                config_dir=os.environ.get("CODEX_HOME" if codex else "CLAUDE_CONFIG_DIR") or None,
                 path=((jobs_mnemos or {}).get("environment") or {}).get("PATH"),
+                runner=runner,
             )
-    return scheduler.plan(
+    blueprint = scheduler.plan(
         agent_id=scope.agent_id,
         mnemos_command=mnemos_command,
         scope_args=_scope_args(args),
-        hours=scheduler.hour_jobs(mine_at=mine_at, ours_at=ours_at, dream_at=dream_at),
+        hours=scheduler.hour_jobs(mine_at=mine_at, ours_at=ours_at, dream_at=dream_at,
+                                  runner=runner, model=codex_model if codex else None),
         hour_env=hour_env,
         backend=backend,
         hours_mnemos=hours_mnemos,
     )
+    blueprint.update(runner=runner, codex_model=codex_model if codex else "", hour_env=hour_env)
+    return blueprint
 
 
 # What the quiet hours are, said wherever they're offered or scheduled: what
@@ -1555,6 +1601,64 @@ _NO_CLAUDE = (
     "they run Claude Code's claude command, and none was found (on your PATH, "
     "or in MNEMOS_CLAUDE_BIN)"
 )
+_NO_CODEX = (
+    "Codex runs the dream with its codex command, and none was found (on your PATH, "
+    "or in MNEMOS_CODEX_BIN)"
+)
+# What the dream is when Codex runs it, said wherever it's offered or scheduled:
+# what it costs the person, and who sees what's thought over in it.
+CODEX_DREAM = (
+    "Codex runs only the dream, a short time each night over its memory, walled in to "
+    "its memory's own tools; it runs on your Codex account, so it uses some of its usage, "
+    "and what it thinks over in it goes to OpenAI"
+)
+
+
+def _no_runner(runner: str) -> str:
+    """Why no hour can be scheduled: the hours' command wasn't found."""
+    return _NO_CODEX if runner == "codex" else _NO_CLAUDE
+
+
+def _codex_only_dream(args: argparse.Namespace) -> str:
+    """Why an own hour or our hour can't be turned on while Codex runs this
+    agent's hours, and what to do instead."""
+    return ("Codex runs only the dream, so its own hour and our hour can't be turned on while "
+            "Codex runs this agent's hours. To run them through Claude Code: "
+            f"{_for_this_memory(args, 'hours', 'runner', 'claude-code', '--write')}. "
+            "To take one in a session instead: "
+            f"{_for_this_memory(args, 'life', '--hour', 'mine', '--handoff')}.")
+
+
+def _codex_ready(scope, hour_env: dict | None, codex_model: str) -> tuple[str, str]:
+    """Whether Codex can run this agent's dream as it would be scheduled:
+    ``(model, "")``, or ``("", why not)``, in words. The model is the one
+    the dream's job would run (``codex_model``, else its memory's own when
+    that isn't Claude: ``life.codex_mind``, without this shell's
+    MNEMOS_HOUR_MODEL, which the job doesn't have). Codex itself is asked,
+    reading only: its version, the model's cached catalog entry, and its
+    managed policy (``codex_dream``). Nothing is run with a model and
+    nothing is written."""
+    from . import codex_dream, life
+
+    if not hour_env:
+        return "", f"{_NO_CODEX}."
+    path = Path(scope.db_path).expanduser()
+    model = codex_model
+    why = "Choose a Codex model: mnemos hours runner codex --model <model-id> --write."
+    try:
+        if path.exists():
+            model, _identity, why = life.codex_mind(path, {
+                "agent_id": scope.agent_id, "person_id": scope.person_id,
+                "project_scope": scope.project_scope,
+            }, model=codex_model or None, environ={})
+        if not model:
+            return "", why
+        config_dir = hour_env.get("CODEX_HOME")
+        codex_dream.model_catalog(model, config_dir)
+        codex_dream.isolation(hour_env["MNEMOS_CODEX_BIN"], config_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return "", str(exc)
+    return model, ""
 
 
 def _print_job(entry: dict) -> None:
@@ -1577,6 +1681,7 @@ def _daemon_install(blueprint: dict, *, write: bool, hour_plan: dict | None = No
     entries = list(blueprint["entries"])
     hours = hour_plan is not None
     no_claude = hours and bool(hour_plan["schedule"]) and not hour_plan["ready"]
+    codex = hours and hour_plan.get("runner") == "codex"
 
     print(f"Scheduler:   {backend}")
     print(f"Agent:       {agent_id}")
@@ -1589,7 +1694,11 @@ def _daemon_install(blueprint: dict, *, write: bool, hour_plan: dict | None = No
             f"(set MNEMOS_LLM_PROVIDER and a key, then reinstall)"
         )
     if no_claude:
-        print(f"\n  The quiet hours are not scheduled: {_NO_CLAUDE}.")
+        print(f"\n  The quiet hours are not scheduled: {_no_runner(hour_plan['runner'])}.")
+    elif codex:
+        print(f"\n  {CODEX_DREAM[0].upper() + CODEX_DREAM[1:]}. Its own hour and our hour stay off.")
+        for entry in hour_plan["schedule"]:
+            _print_job(entry)
     elif hours:
         print(f"\n  Quiet hours give the agent {QUIET_HOURS}.")
         for entry in hour_plan["schedule"]:
@@ -1612,6 +1721,14 @@ def _daemon_install(blueprint: dict, *, write: bool, hour_plan: dict | None = No
         print("\nThis is a preview. Re-run with --write to schedule these jobs.")
         return 1 if no_claude else 0
 
+    if codex and hour_plan["schedule"] and not no_claude:
+        # Codex is asked first, so a dream it can't run changes nothing.
+        _model, why = _codex_ready(hour_plan["scope"], hour_plan["blueprint"].get("hour_env"),
+                                   hour_plan["codex_model"])
+        if why:
+            print(f"Codex can't run the dream yet: {why}", file=sys.stderr)
+            return 1
+        hour_plan["checked"] = True
     try:
         _apply_schedule(blueprint, entries, retired)
     except (OSError, RuntimeError) as exc:
@@ -1836,10 +1953,17 @@ def _hours_plan(
     online: dict[str, bool] | None = None,
     refresh: bool = False,
     follow_upkeep: bool = True,
+    runner: str | None = None,
+    codex_model: str | None = None,
 ) -> dict:
     """What turning the hours in ``turn`` on (True) or off (False) would do
     for this command's scope, doing none of it. Hours not in ``turn`` are
     left exactly as they are.
+
+    The hours turned on run through ``runner`` with ``codex_model`` (the
+    ones kept for this agent, ``state.hour_runner``, when not given). Codex
+    runs only the dream: an own hour or our hour turned on under it is
+    refused (``_codex_only_dream``).
 
     An hour's job runs the same mnemos as this agent's upkeep job, when that
     one is scheduled and its program can run (``scheduler.background_mnemos``),
@@ -1857,9 +1981,9 @@ def _hours_plan(
 
     Returns ``{"error": sentence}`` when no scheduler is here; else the
     ``blueprint`` at the times used, ``steps`` (one per hour in ``turn``),
-    the entries to ``schedule`` and to ``remove``, ``ready`` (whether a
-    claude command was found to schedule with), and ``after`` (each hour's
-    on or off once done)."""
+    the entries to ``schedule`` and to ``remove``, ``ready`` (whether the
+    hours' command was found to schedule with), ``after`` (each hour's on or
+    off once done), and ``runner`` and ``codex_model``."""
     from .setup import scheduler
 
     at, minutes, online = at or {}, minutes or {}, online or {}
@@ -1867,6 +1991,11 @@ def _hours_plan(
     if backend == "unsupported":
         return {"error": _NO_SCHEDULER}
     scope = _cli_scope(args)
+    kept = _state.hour_runner(scope.agent_id)
+    runner = runner or kept["runner"]
+    codex_model = kept["model"] if codex_model is None else codex_model
+    if runner == "codex" and any(turn.get(kind) for kind in _state.ONLINE_KINDS):
+        return {"error": _codex_only_dream(args)}
     now = _state.hours_now(scope.agent_id)
     times: dict[str, tuple[int, int]] = {}
     steps: dict[str, dict] = {}
@@ -1891,6 +2020,7 @@ def _hours_plan(
         backend=backend,
         jobs_mnemos=scheduler.background_mnemos(scope.agent_id, backend=backend)
         if follow_upkeep else None,
+        runner=runner, codex_model=codex_model,
     )
     crontab = _read_crontab_safe() if backend == "crontab" else ""
     entries = {entry["job"].name.removeprefix("hour-"): entry for entry in blueprint["hours"]}
@@ -1904,6 +2034,7 @@ def _hours_plan(
     return {
         "agent_id": scope.agent_id, "blueprint": blueprint, "steps": steps, "schedule": schedule,
         "remove": remove, "ready": blueprint["hours_ready"], "after": after, "now": now,
+        "runner": runner, "codex_model": blueprint["codex_model"], "scope": scope,
     }
 
 
@@ -1914,14 +2045,22 @@ def _hours_apply(plan: dict, *, answered: bool) -> str | None:
     keeps its time, and those named their length and whether they may go
     online; ``choice`` is "yes" when any hour is on after. With ``answered``
     (the person said this themselves), ``answered_at`` too. Returns what went
-    wrong, in words, or None."""
+    wrong, in words, or None.
+
+    A dream Codex would run is checked with Codex first (``_codex_ready``),
+    unless the plan says it was (``checked``): one it can't run changes
+    nothing."""
     from .setup import scheduler
 
     blueprint = plan["blueprint"]
     backend = blueprint["backend"]
     agent_id = plan["agent_id"]
     if plan["schedule"] and not plan["ready"]:
-        return _NO_CLAUDE
+        return _no_runner(plan.get("runner", "claude-code"))
+    if plan["schedule"] and plan.get("runner") == "codex" and not plan.get("checked"):
+        _model, why = _codex_ready(plan["scope"], blueprint.get("hour_env"), plan["codex_model"])
+        if why:
+            return f"Codex can't run the dream yet: {why}"
     try:
         if plan["remove"]:
             if backend in ("launchd", "systemd"):
@@ -2009,20 +2148,25 @@ def _for_this_memory(args: argparse.Namespace, *words: str) -> str:
 
 def _hours_model(scope) -> dict:
     """The model the hours run for this memory and who they are, as the
-    runner would decide it now (``life.hour_mind``): ``{"chosen": life.model
-    or "", "engine": ..., "as": ...}``, the last two ``""`` when it can't be
-    told here (no store yet, or the runner can't load on this system)."""
-    chosen = _state.configured_hour_model()
+    runner would decide it now (``life.hour_mind``; with the Codex runner
+    ``life.codex_mind``): ``{"chosen": life.model or "" (Codex's own model
+    with Codex), "engine": ..., "as": ...}``, the last two ``""`` when it
+    can't be told here (no store yet, or the runner can't load on this
+    system)."""
+    runner = _state.hour_runner(scope.agent_id)
+    codex = runner["runner"] == "codex"
+    chosen = runner["model"] if codex else _state.configured_hour_model()
     engine = identity = ""
     try:
         from . import life
 
         path = Path(scope.db_path).expanduser()
-        if path.exists():
-            engine, identity = life.hour_mind(path, {
-                "agent_id": scope.agent_id, "person_id": scope.person_id,
-                "project_scope": scope.project_scope,
-            })
+        named = {"agent_id": scope.agent_id, "person_id": scope.person_id,
+                 "project_scope": scope.project_scope}
+        if path.exists() and codex:
+            engine, identity, _why = life.codex_mind(path, named)
+        elif path.exists():
+            engine, identity = life.hour_mind(path, named)
     except Exception:
         engine = identity = ""
     return {"chosen": chosen, "engine": engine, "as": identity}
@@ -2039,6 +2183,8 @@ def _hours_report(args: argparse.Namespace) -> dict:
         "agent_id": scope.agent_id,
         "scheduler": scheduler.detect_backend(),
         "claude": scheduler.find_claude(),
+        "codex": scheduler.find_codex(),
+        "runner": _state.hour_runner(scope.agent_id)["runner"],
         "hours": _state.hours_now(scope.agent_id),
         "choice": _state.hours_choice(scope.agent_id),
         "answered_at": _state.answered_at(scope.agent_id),
@@ -2047,9 +2193,14 @@ def _hours_report(args: argparse.Namespace) -> dict:
     }
 
 
-def _hours_model_line(args: argparse.Namespace, model: dict) -> str:
+def _hours_model_line(args: argparse.Namespace, model: dict, runner: str = "claude-code") -> str:
     """The model the hours run, in a line, with how to change it."""
     engine, identity, chosen = model.get("engine"), model.get("as"), model.get("chosen")
+    if runner == "codex":
+        who = (engine or chosen or "none yet: its memory's own model is Claude's, or there is none") + (
+            f", as {identity}" if identity and identity != engine else "")
+        how = _for_this_memory(args, "hours", "runner", "codex", "--model", "<model-id>", "--write")
+        return f"Codex's model: {who}" + ("; you chose it" if chosen else "") + f" (to choose another: {how})"
     who = (engine or chosen or "its memory's own, decided as each hour starts") + (
         f", as {identity}" if identity and identity != engine else "")
     if chosen:
@@ -2064,28 +2215,39 @@ def _hours_print(args: argparse.Namespace, report: dict) -> None:
     for kind in _state.HOUR_KINDS:
         print(f"  {_hour_line(kind, report['hours'][kind])}")
     print()
+    codex = report.get("runner") == "codex"
+    if codex:
+        print("They run through Codex, which runs only the dream (to run all three through "
+              f"Claude Code: {_for_this_memory(args, 'hours', 'runner', 'claude-code', '--write')}).")
     if report.get("model"):
-        print(_hours_model_line(args, report["model"]))
-    cost = _state.hours_cost(report.get("hours_via", ""))
+        print(_hours_model_line(args, report["model"], report.get("runner", "claude-code")))
+    cost = CODEX_DREAM if codex else _state.hours_cost(report.get("hours_via", ""))
     print(cost[0].upper() + cost[1:] + ".")
     if report["scheduler"] == "unsupported":
         print(_NO_SCHEDULER)
         return
-    if not report["claude"]:
+    if codex and not report.get("codex"):
+        print(f"The dream can't be turned on yet: {_NO_CODEX}.")
+    elif not codex and not report["claude"]:
         print(f"None can be turned on yet: {_NO_CLAUDE}.")
     print("To change them: the Settings on the agent's page (mnemos log), or")
     examples = [
-        (_for_this_memory(args, *words), what) for words, what in (
+        (_for_this_memory(args, *words), what) for words, what in ((
+            (("hours", "on", "dream", "--at", "04:00", "--write"), "turns it on, at a time you choose"),
+            (("hours", "on", "dream", "--minutes", "15", "--write"), "gives it up to 15 minutes"),
+            (("hours", "off", "dream", "--write"), "turns it off"),
+        ) if codex else (
             (("hours", "on", "mine", "--at", "09:00", "--write"), "turns one on, at a time you choose"),
             (("hours", "on", "ours", "--minutes", "20", "--write"), "gives one up to 20 minutes"),
             (("hours", "on", "mine", "--online", "--write"), "lets one go online (never the dream)"),
             (("hours", "off", "dream", "--write"), "turns one off"),
-        )
+        ))
     ]
     width = max(len(command) for command, _ in examples) + 3
     for command, what in examples:
         print(f"  {command:<{width}}{what}")
-    print("  An hour is mine, ours, dream or all. Without --write, nothing changes.")
+    print("  Without --write, nothing changes." if codex
+          else "  An hour is mine, ours, dream or all. Without --write, nothing changes.")
 
 
 def _refuse(sentence: str) -> int:
@@ -2192,6 +2354,8 @@ def _cmd_hours(args: argparse.Namespace) -> int:
         return _hours_keep(args, write=write)
     if command == "model":
         return _hours_set_model(args, write=write)
+    if command == "runner":
+        return _hours_set_runner(args, write=write)
 
     kinds, wrong = _named_hours(list(getattr(args, "hour", []) or []))
     if wrong:
@@ -2200,6 +2364,16 @@ def _cmd_hours(args: argparse.Namespace) -> int:
     minutes: dict[str, int] = {}
     online: dict[str, bool] = {}
     notes: list[str] = []
+    if command == "on" and _state.hour_runner(_cli_scope(args).agent_id)["runner"] == "codex":
+        # Codex runs only the dream: "all" is the dream, and naming another
+        # hour is refused, with what to do instead.
+        if any(word.strip().lower() == "all" for word in args.hour):
+            if kinds != ["dream"]:
+                notes.append("Codex runs only the dream, so only the dream is turned on; its own "
+                             "hour and our hour stay as they are.")
+            kinds = ["dream"]
+        elif any(kind != "dream" for kind in kinds):
+            return _refuse(_codex_only_dream(args))
     if command == "on":
         if args.at is not None:
             if len(kinds) != 1 or any(word.strip().lower() == "all" for word in args.hour):
@@ -2231,7 +2405,7 @@ def _cmd_hours(args: argparse.Namespace) -> int:
     if "error" in plan:
         return _refuse(plan["error"])
     if plan["schedule"] and not plan["ready"]:
-        return _refuse(f"No hour can be turned on here: {_NO_CLAUDE}.")
+        return _refuse(f"No hour can be turned on here: {_no_runner(plan['runner'])}.")
 
     changes = _hours_changes(plan)
     if not write:
@@ -2289,6 +2463,116 @@ def _hours_set_model(args: argparse.Namespace, *, write: bool) -> int:
         print("  It isn't a Claude model, and your Claude Code has no endpoint set for it: point "
               "Claude Code at the model's endpoint (ANTHROPIC_BASE_URL and its key, in the env "
               "of ~/.claude/settings.json), as SETUP.md's \"Quiet hours with any model\" says.")
+    return 0
+
+
+RUNNER_NAMES = {"claude-code": "Claude Code", "codex": "Codex"}
+
+
+def _hours_set_runner(args: argparse.Namespace, *, write: bool) -> int:
+    """``mnemos hours runner claude-code|codex [--model ID]``: who runs this
+    agent's hours. Claude Code runs all three; Codex runs only the dream, on
+    the person's Codex account, with ``--model`` (or ``auto``: its memory's
+    own, when that isn't Claude). Without ``--write`` it says what would
+    change.
+
+    Switching to Codex turns its own hour and our hour off when they're on;
+    a dream that's on is scheduled again to run through the new runner.
+    Switching turns nothing on. Before anything is written, the new runner
+    is checked: for Codex, Codex itself is asked (``_codex_ready``); a
+    change it can't run changes nothing. The choice is kept in the agent's
+    ``choice.json`` (``state.record_hour_runner``), and turning the hours off
+    keeps it."""
+    from .authorship import clean_model_id
+    from .setup import harnesses, scheduler
+
+    harness = harnesses.get(args.runner or "")
+    runner = harness.key if harness is not None else (args.runner or "").strip().lower()
+    if runner not in _state.RUNNERS:
+        return _refuse(f"The hours run through claude-code (all three) or codex (the dream only), "
+                       f"not {args.runner!r}.")
+    wanted = args.model
+    if wanted is not None:
+        wanted = wanted.strip()
+        if runner != "codex":
+            return _refuse("--model chooses Codex's model. The model Claude Code runs the hours "
+                           f"with is chosen with {_for_this_memory(args, 'hours', 'model', '<model-id>', '--write')}.")
+        if wanted.lower() == "auto":
+            wanted = ""
+        elif clean_model_id(wanted) != wanted or not wanted:
+            return _refuse(f"{args.model!r} isn't a model id (one like gpt-5.5), or auto.")
+    scope = _cli_scope(args)
+    kept = _state.hour_runner(scope.agent_id)
+    codex_model = (kept["model"] if wanted is None else wanted) if runner == "codex" else None
+    if runner == kept["runner"] and (runner != "codex" or codex_model == kept["model"]):
+        said = RUNNER_NAMES[runner] + (f", with {codex_model}" if codex_model else "")
+        print(f"Nothing would change: this agent's hours already run through {said}.")
+        return 0
+
+    now = _state.hours_now(scope.agent_id)
+    turn = {kind: False for kind in _state.ONLINE_KINDS if runner == "codex" and now[kind]["on"]}
+    if now["dream"]["on"]:
+        turn["dream"] = True
+    plan = None
+    if turn:
+        plan = _hours_plan(args, turn, refresh=True, runner=runner,
+                           codex_model=codex_model if runner == "codex" else None)
+        if "error" in plan:
+            return _refuse(plan["error"])
+        if plan["schedule"] and not plan["ready"]:
+            return _refuse(f"The dream can't run through {RUNNER_NAMES[runner]} here: "
+                           f"{_no_runner(runner)}.")
+
+    changes = [f"who runs this agent's hours: {RUNNER_NAMES[runner]}"
+               + (", the dream only" if runner == "codex" else ", all three")
+               + f" (was {RUNNER_NAMES[kept['runner']]})" if runner != kept["runner"] else ""]
+    problem = ""
+    if runner == "codex":
+        if plan is not None:
+            hour_env = plan["blueprint"].get("hour_env")
+        else:
+            command = scheduler.find_codex()
+            hour_env = scheduler.hour_environment(
+                claude_bin=command, mnemos_command=_mnemos_command(),
+                config_dir=os.environ.get("CODEX_HOME") or None, runner="codex",
+            ) if command else None
+        model, problem = _codex_ready(scope, hour_env, codex_model or "")
+        if model:
+            changes.append(f"Codex's model: {model}" + (
+                " (you chose it)" if codex_model else " (its memory's own)"))
+    for kind, step in (plan["steps"] if plan else {}).items():
+        if not step["on"]:
+            changes.append(f"{HOUR_NAMES[kind]}: off (Codex runs only the dream)")
+        else:
+            changes.append(f"{HOUR_NAMES[kind]}: stays on at {step['at']}, now through "
+                           f"{RUNNER_NAMES[runner]}")
+    changes = [line for line in changes if line]
+    cost = CODEX_DREAM if runner == "codex" else _state.hours_cost(_state.hours_via())
+    if problem:
+        return _refuse(f"The hours can't be switched to Codex yet: {problem}")
+    if not write:
+        print("This would change:")
+        for line in changes:
+            print(f"  {line}")
+        print(cost[0].upper() + cost[1:] + ".")
+        if not now["dream"]["on"]:
+            print("It turns no hour on: to turn the dream on, "
+                  f"{_for_this_memory(args, 'hours', 'on', 'dream', '--write')}.")
+        print("This is a preview: nothing has changed. To do it, add --write.")
+        return 0
+    if plan is not None:
+        plan["checked"] = True
+        failed = _hours_apply(plan, answered=False)
+        if failed:
+            return _refuse(f"The hours couldn't be switched: {failed}.")
+    if not _state.record_hour_runner(scope.agent_id, runner,
+                                     codex_model if runner == "codex" else None):
+        return _refuse("The hours' runner couldn't be kept: "
+                       f"{_state.hours_dir(scope.agent_id) / _state.CHOICE_FILE} can't be written.")
+    print("Done:")
+    for line in changes:
+        print(f"  {line}")
+    print(cost[0].upper() + cost[1:] + ".")
     return 0
 
 
@@ -2432,7 +2716,8 @@ def _quiet_hours_setup(blueprint: dict, args: argparse.Namespace) -> None:
         print(f"Quiet hours: on: {_hours_on_words(hours)}. To see or change them: {see}")
         return
     if not blueprint["hours_ready"]:
-        print(f"Quiet hours: off, because {_NO_CLAUDE}. Once it's there: {see}")
+        print(f"Quiet hours: off, because {_no_runner(blueprint.get('runner', 'claude-code'))}. "
+              f"Once it's there: {see}")
         return
     if _state.hours_choice(agent_id) == "no":
         print(f"Quiet hours: off, as chosen. To see or change them: {see}")
@@ -3536,7 +3821,7 @@ def _cmd_life(args: argparse.Namespace) -> int:
     record = life.run_hour(
         args.hour, **scope_args, dry_run=args.dry_run, config_dir=args.config_dir,
         store_copy=args.store_copy, max_minutes=args.max_minutes, max_tokens=args.max_tokens,
-        handoff=args.handoff, runner=args.runner,
+        handoff=args.handoff, runner=args.runner, model=getattr(args, "model", None),
     )
     if record.get("status") == "failed" and (args.dry_run or not record.get("id")):
         print(record["reason"], file=sys.stderr)

@@ -14,7 +14,7 @@ With no dedicated provider configured, Mnemos:
 - avoids OpenRouter, Anthropic, OpenAI, and OpenClaw requirements
 - does not read arbitrary files or browser history
 - does not transmit memory data over the network, except through your own
-  Claude Code in the quiet hours, when they're on, or through another agent's
+  Claude Code (or Codex, for the dream) in the quiet hours, when they're on, or through another agent's
   own model when you hand it an hour or ask its scheduler to ([Quiet Hours](#quiet-hours)),
   and to the cue's judge, when you switch it on ([The Cue's Judge](#the-cues-judge))
 - loads its local meaning model offline; the one step that uses the network is
@@ -171,9 +171,33 @@ runs nothing.
 **To turn them off:** `mnemos hours off all --write` (or one: `mnemos hours off
 mine --write`), or the app's own setting when an app runs Mnemos for you.
 
-**Other agents.** Mnemos runs no hour for any agent but Claude Code, because
-none of the others' flags could be shown to limit a run to Mnemos's tools. An
-hour can be handed to an agent instead (`mnemos life --hour mine --handoff`):
+**Codex, for the dream.** When you choose it for an agent (`mnemos hours runner
+codex --write`), Codex runs that agent's dream instead of Claude Code, and only
+the dream: `codex exec`, on your Codex account, so what goes to Anthropic above
+goes to OpenAI instead, for the dream: its prompt, its wake, and whatever it
+recalls. It reaches nothing but its memory. It runs with none of your Codex
+config, rules or hooks (`--ignore-user-config`, `--ignore-rules`), read-only
+and ephemeral, with every host tool feature off (shell, images, apps, plugins,
+hooks, other agents, the web), and with a model catalog made from Codex's own
+entry for the model, which keeps its instructions and takes out the shell and
+patch tools. Its one MCP server is Mnemos, required, scoped to this memory, with
+only the dream's memory tools enabled and shared memory off; earlier MCP
+servers given on the command line are replaced. It runs with none of what an
+app or session it was started from gave its own Codex (`CODEX_*`, except
+`CODEX_HOME` and `CODEX_API_KEY`). Before it runs, and before Codex is chosen
+or the dream scheduled, Codex is asked, reading only: it needs version 0.167 or
+newer, and a managed policy that doesn't require a tool, hook or model catalog
+the dream turns off; otherwise nothing runs and nothing changes. MCP servers
+registered at the system level can still be inherited. If the dream does
+anything but use its memory's tools, it is stopped, and what it wrote is
+discarded. Codex reports tokens only when a turn ends, counting uncached input
+and output, so a turn can pass the ceiling before it stops; the time limit stops
+Codex and everything it started. Its record keeps the model asked for with
+`model_verified: false`: Codex's events don't say which model served it.
+
+**Other agents.** Mnemos runs no hour for any agent but Claude Code, and Codex's
+dream, because none of the others' flags could be shown to limit a run to
+Mnemos's tools. An hour can be handed to an agent instead (`mnemos life --hour mine --handoff`):
 Mnemos prints the same prompt, records the hour in `~/.mnemos/hours/<agent>/`,
 and runs nothing and writes nothing into the memory. The agent takes the hour in
 its own session, so the prompt (the agent's words for the hour, short excerpts of
@@ -182,7 +206,7 @@ where that session goes:
 
 | Agent | What an hour handed to it sends | Where | Runs by itself? |
 |---|---|---|---|
-| Codex | the prompt and what the agent recalls and writes, in its session | OpenAI | no |
+| Codex | the prompt and what the agent recalls and writes, in its session | OpenAI | no; Mnemos runs its dream, walled in, when you choose Codex for it |
 | Grok | the same | xAI | no |
 | Gemini CLI | the same | Google | no |
 | Hermes | the same, in a session its own cron starts | the provider Hermes is set to use | only the hours you chose for the agent to make, or if you ran `connect hermes --hours --write` |

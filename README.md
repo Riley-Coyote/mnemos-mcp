@@ -278,6 +278,17 @@ see them, and turn each on or off:
 mnemos hours
 ```
 
+Codex can run the dream instead, and only the dream, on your Codex account, so
+what the agent thinks over in it goes to OpenAI. It runs `codex exec` walled in
+to the memory's own tools, and needs Codex 0.167 or newer, with the model in
+Codex's cached catalog (run Codex once with it first). Choosing it turns its
+own hour and our hour off:
+
+```bash
+mnemos hours runner codex --model YOUR_MODEL_ID --write
+mnemos hours on dream --write
+```
+
 [Privacy and security][privacy] lists each one, and how to turn it off.
 
 ## Documentation

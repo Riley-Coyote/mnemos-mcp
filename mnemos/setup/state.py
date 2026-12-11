@@ -6,7 +6,8 @@ Code wakes this memory at the start of every session, whether the quiet
 hours are on, and what the person chose about them. Setup writes the hooks
 and the upkeep's schedule; the one thing kept here is the person's choices
 about their quiet hours (``choice.json``): whether they want them, when each
-starts, how long it may last, and whether it may go online. ``hour_settings``
+starts, how long it may last, whether it may go online, and who runs them
+(``hour_runner``: Claude Code, or Codex for the dream). ``hour_settings``
 is the one answer to what an hour gets, and ``hours_now`` adds whether each is
 scheduled on this machine right now.
 
@@ -397,6 +398,42 @@ def record_hours_choice(agent_id: str, choice: str) -> None:
 def record_answered(agent_id: str) -> bool:
     """Keep that the person answered about their hours just now."""
     return _keep(agent_id, lambda kept: kept.__setitem__("answered_at", _now()))
+
+
+# Who runs this agent's hours: Claude Code runs all three; Codex runs only the
+# dream (``life.run_hour``, ``codex_dream``). Kept in ``choice.json`` as
+# "runner", with the Codex model as "codex_model"; nothing kept is Claude Code.
+RUNNERS = ("claude-code", "codex")
+
+
+def hour_runner(agent_id: str) -> dict[str, str]:
+    """Who runs this agent's hours and, for Codex, the model the person chose
+    for it: ``{"runner": "claude-code"|"codex", "model": codex model or ""}``.
+    Claude Code's model is ``life.model`` (``configured_hour_model``), never
+    this one. Turning the hours off keeps both."""
+    kept = _kept(agent_id)
+    runner = kept.get("runner")
+    model = kept.get("codex_model")
+    return {"runner": runner if runner in RUNNERS else "claude-code",
+            "model": model.strip() if isinstance(model, str) else ""}
+
+
+def record_hour_runner(agent_id: str, runner: str, model: str | None = None) -> bool:
+    """Keep who runs this agent's hours, and with ``model`` the Codex model
+    (``""`` takes it out, None leaves it as it is). Raises ValueError for a
+    runner Mnemos has no run for."""
+    if runner not in RUNNERS:
+        raise ValueError(f"The hours run through {' or '.join(RUNNERS)}, not {runner!r}.")
+
+    def change(kept: dict) -> None:
+        kept["runner"] = runner
+        if model is not None:
+            if model:
+                kept["codex_model"] = model
+            else:
+                kept.pop("codex_model", None)
+
+    return _keep(agent_id, change)
 
 
 def record_hour(

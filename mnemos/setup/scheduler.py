@@ -186,28 +186,35 @@ def hour_jobs(
     mine_at: tuple[int, int] | None = None,
     ours_at: tuple[int, int] | None = None,
     dream_at: tuple[int, int] | None = None,
+    runner: str = "claude-code",
+    model: str | None = None,
 ) -> list[SchedulerJob]:
     """The quiet hours, at the given times or their own (08:00, 19:00, and
-    03:30 for the dream, after the deep upkeep)."""
+    03:30 for the dream, after the deep upkeep). With the Codex runner the
+    dream's job runs it through Codex (``--runner codex``, and ``--model``
+    when a Codex model is chosen); Codex runs no other hour, so the other two
+    are here only to be found and taken off."""
     mine, ours, dream = HOUR_JOBS
+    dream = replace(dream, daily_at=dream_at or dream.daily_at)
+    if runner == "codex":
+        dream = replace(dream, args=(*dream.args, "--runner", "codex",
+                                     *(("--model", model) if model else ())))
     return [
         replace(mine, daily_at=mine_at or mine.daily_at),
         replace(ours, daily_at=ours_at or ours.daily_at),
-        replace(dream, daily_at=dream_at or dream.daily_at),
+        dream,
     ]
 
 
-def find_claude() -> str | None:
-    """The ``claude`` command a quiet hour runs, as an absolute path, or None.
-
-    ``MNEMOS_CLAUDE_BIN`` when it is set (the runner reads it first too),
-    else the ``claude`` on this PATH. Found now, at install time: a background
-    job starts with almost no PATH and would not find it. The path is not
-    followed through its links: Claude Code updates itself by moving the link,
-    and a job pinned to the version behind it breaks once that version goes.
-    """
-    named = os.environ.get("MNEMOS_CLAUDE_BIN", "").strip()
-    found = named or shutil.which("claude")
+def _find_cli(command: str, setting: str) -> str | None:
+    """A command a quiet hour runs, as an absolute path, or None: the one
+    ``setting`` names when it is set (the runner reads it first too), else
+    the one on this PATH. Found now, at install time: a background job starts
+    with almost no PATH and would not find it. The path is not followed
+    through its links: Claude Code updates itself by moving the link, and a
+    job pinned to the version behind it breaks once that version goes."""
+    named = os.environ.get(setting, "").strip()
+    found = named or shutil.which(command)
     if not found:
         return None
     path = os.path.abspath(os.path.expanduser(found))
@@ -216,33 +223,49 @@ def find_claude() -> str | None:
     return path
 
 
-# What a job's PATH holds besides the claude command's own folder: launchd
-# starts a job with /usr/bin:/bin:/usr/sbin:/sbin, where a claude installed
-# by Claude Code's installer, Homebrew or npm is not.
+def find_claude() -> str | None:
+    """The ``claude`` command a quiet hour runs (``MNEMOS_CLAUDE_BIN``, else
+    the one on PATH), as an absolute path, or None (``_find_cli``)."""
+    return _find_cli("claude", "MNEMOS_CLAUDE_BIN")
+
+
+def find_codex() -> str | None:
+    """The ``codex`` command a Codex dream runs (``MNEMOS_CODEX_BIN``, else
+    the one on PATH), as an absolute path, or None (``_find_cli``)."""
+    return _find_cli("codex", "MNEMOS_CODEX_BIN")
+
+
+# What a job's PATH holds besides the hour's command's own folder: launchd
+# starts a job with /usr/bin:/bin:/usr/sbin:/sbin, where a claude or codex
+# installed by its own installer, Homebrew or npm is not.
 _SYSTEM_PATH = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
 def hour_environment(
     *, claude_bin: str, mnemos_command: str, config_dir: str | None = None,
-    path: str | None = None,
+    path: str | None = None, runner: str = "claude-code",
 ) -> dict[str, str]:
     """What a quiet hour needs from its environment when no shell made it:
-    a PATH holding the folder the claude command is in (an npm claude needs
+    a PATH holding the folder the hour's command is in (an npm claude needs
     the node beside it), and both commands' absolute paths, which the runner
-    reads before any PATH lookup (``MNEMOS_CLAUDE_BIN``,
-    ``MNEMOS_LIFE_MNEMOS_BIN``). ``config_dir`` is the Claude login the hours
-    use (``CLAUDE_CONFIG_DIR``), when the person set one. ``path`` is a PATH
-    the agent's other background jobs run with (``background_mnemos``): its
-    folders come after claude's, before the system's."""
+    reads before any PATH lookup (``MNEMOS_CLAUDE_BIN``, or with the Codex
+    runner ``MNEMOS_CODEX_BIN``, and ``MNEMOS_LIFE_MNEMOS_BIN``).
+    ``config_dir`` is the login the hours use, when the person set one: the
+    Claude login (``CLAUDE_CONFIG_DIR``), or Codex's (``CODEX_HOME``).
+    ``path`` is a PATH the agent's other background jobs run with
+    (``background_mnemos``): its folders come after the command's, before
+    the system's. ``claude_bin`` is the codex command with the Codex runner."""
+    codex = runner == "codex"
     carried = [folder for folder in (path or "").split(os.pathsep) if folder]
     folders = dict.fromkeys([str(Path(claude_bin).parent), *carried, *_SYSTEM_PATH])
     environment = {
         "PATH": os.pathsep.join(folders),
-        "MNEMOS_CLAUDE_BIN": claude_bin,
+        "MNEMOS_CODEX_BIN" if codex else "MNEMOS_CLAUDE_BIN": claude_bin,
         "MNEMOS_LIFE_MNEMOS_BIN": mnemos_command,
     }
     if config_dir:
-        environment["CLAUDE_CONFIG_DIR"] = os.path.abspath(os.path.expanduser(config_dir))
+        environment["CODEX_HOME" if codex else "CLAUDE_CONFIG_DIR"] = (
+            os.path.abspath(os.path.expanduser(config_dir)))
     return environment
 
 

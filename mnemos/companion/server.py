@@ -322,7 +322,7 @@ def _hours_one_by_one(scope: "MnemosScope", hours: object, lock: "threading.Lock
         if "error" in plan:
             return {"error": plan["error"]}
         if plan["schedule"] and not plan["ready"]:
-            return {"error": f"No hour can be turned on here: {cli._NO_CLAUDE}."}
+            return {"error": f"No hour can be turned on here: {cli._no_runner(plan['runner'])}."}
         changes = cli._hours_changes(plan)
         ended, failed, _, wrong = _caught(lambda: cli._hours_apply(plan, answered=True))
         if not ended or failed:

@@ -124,7 +124,29 @@ def test_settings_are_given_each_hour_as_it_is(launchd, claude, store):
         "mine": {"on": False, "at": "08:00", "minutes": 60, "online": False},
         "ours": {"on": False, "at": "19:00", "minutes": 30, "online": False},
         "dream": {"on": False, "at": "03:30", "minutes": 20, "online": False},
-    }}
+    }, "runner": {"runner": "claude-code", "model": ""}}
+
+
+def test_settings_show_codex_running_the_dream_and_turn_on_only_it(launchd, claude, store, monkeypatch):
+    """Who runs the hours is chosen with `mnemos hours runner`; the page shows
+    it, and with Codex only the dream can be turned on there too."""
+    from mnemos import codex_dream
+
+    codex = claude.with_name("codex")
+    codex.write_text("#!/bin/sh\nexit 0\n")
+    codex.chmod(0o755)
+    monkeypatch.delenv("MNEMOS_CODEX_BIN", raising=False)
+    monkeypatch.setattr(codex_dream, "model_catalog", lambda model, config_dir=None: {})
+    monkeypatch.setattr(codex_dream, "isolation", lambda command, config_dir=None: None)
+    state.record_hour_runner(AGENT, "codex", "gpt-test")
+    with serving() as server:
+        given = life(server)["quietHours"]
+        assert given["runner"] == {"runner": "codex", "model": "gpt-test"} and given["cant"] is None
+        status, answer = post(server, {"command": "hours", "hours": {"mine": {"on": True}}})
+        assert status == 400 and "Codex runs only the dream" in answer["error"], answer
+        status, answer = post(server, {"command": "hours", "hours": {"dream": {"on": True}}})
+        assert status == 200, answer
+    assert launchd.loaded == {DREAM}
 
 
 def test_an_older_install_shows_its_own_hour_online(launchd, claude, store):

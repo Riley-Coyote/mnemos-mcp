@@ -5260,6 +5260,12 @@ class MnemosRuntime:
         self._current_session()
         words_only = self._words_only_wake_line()
         packet = self._briefing_packet(session_counter=self._current_session(), footer=words_only)
+        if packet["wake"] == "light":
+            # A light wake (MNEMOS_WAKE=light: a Codex dream's server) spends
+            # nothing a session would: what it showed is traced as read, and
+            # the deliveries stay for the next session with someone in it.
+            self._traced_read(*sorted(shown_ids(packet)))
+            return packet["prompt"]
         self._record_briefing_shown(packet)
         shown = packet.get("shown") or {}
         asked = set(shown.get("questions") or [])
@@ -5392,6 +5398,7 @@ class MnemosRuntime:
             older_than_store=self._older_than_store() is not None,
             person_name=named_in_the_environment("MNEMOS_PERSON_NAME"),
             footer=footer,
+            wake=named_in_the_environment("MNEMOS_WAKE") or "full",
         )
 
     def _meaning_off(self) -> str:

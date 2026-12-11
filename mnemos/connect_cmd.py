@@ -476,6 +476,15 @@ def _hours_gaps(h: hs.Harness) -> list[str]:
             + (" Hermes fires its jobs only while its gateway runs (hermes gateway install)."
                if h.key == "hermes" else "")
         ]
+    if h.key == "codex":
+        return [
+            "Codex can run the agent's dream by itself, a short time each night over its memory, "
+            "walled in to its memory's own tools: mnemos hours runner codex --write, then mnemos "
+            "hours on dream --write. It runs on your Codex account, so it uses some of its usage, "
+            "and what the agent thinks over in it goes to OpenAI. Its own hour and our hour don't "
+            "run by themselves in Codex: they can be handed to it in a session (mnemos life --hour "
+            "mine --handoff), on that session's model."
+        ]
     why = h.hours.runner.why if h.hours.runner else ""
     return [
         f"Quiet hours don't run by themselves for {h.label}: it has no scheduler Mnemos uses, and "

@@ -644,3 +644,72 @@ class TestTheRealSchedulerCalls:
         assert os_scheduler.real["write_crontab"]("x\n") is False
         assert os_scheduler.real["launchd_job_active"]("nova", scheduler.JOBS[0]) is False
         assert os_scheduler.real["systemd_timer_active"]("nova", scheduler.JOBS[0]) is False
+
+
+@pytest.mark.parametrize('backend', ['launchd', 'systemd', 'crontab'])
+def test_codex_schedule_runs_only_a_scoped_dream_with_the_selected_model(backend):
+    env = scheduler.hour_environment(claude_bin='/opt/codex', mnemos_command='/opt/mnemos',
+                                     runner='codex', config_dir='/account/codex')
+    plan = scheduler.plan(agent_id='nova', mnemos_command='/opt/mnemos', backend=backend,
+                          scope_args=('--db-path', '/stores/nova.db', '--person-id', 'riley'),
+                          hours=scheduler.hour_jobs(runner='codex', model='chosen-model', dream_at=(4, 15)),
+                          hour_env=env)
+    # The other two are there to be found and taken off; Codex runs only the dream.
+    assert [e['job'].name for e in plan['hours']] == ['hour-mine', 'hour-ours', 'hour-dream']
+    assert [e['job'].args for e in plan['hours'][:2]] == [('life', '--hour', 'mine'), ('life', '--hour', 'ours')]
+    entry = plan['hours'][2]
+    assert entry['job'].daily_at == (4, 15)
+    assert entry['job'].args == ('life', '--hour', 'dream', '--runner', 'codex', '--model', 'chosen-model')
+    assert env['MNEMOS_CODEX_BIN'] == '/opt/codex' and env['CODEX_HOME'] == '/account/codex'
+    assert 'MNEMOS_CLAUDE_BIN' not in env and 'CLAUDE_CONFIG_DIR' not in env
+    assert set(e['job'].name for e in plan['entries']) >= {'maintain', 'maintain-deep'}
+    # With no Codex model chosen, the dream's job names none: it is decided as it starts.
+    automatic = scheduler.hour_jobs(runner='codex')[2]
+    assert automatic.args == ('life', '--hour', 'dream', '--runner', 'codex')
+    # Claude Code's jobs are as they always were.
+    assert [job.args for job in scheduler.hour_jobs()] == [job.args for job in scheduler.HOUR_JOBS]
+
+
+def test_switching_runners_keeps_other_agents_and_takes_off_only_the_broader_hours(
+        tmp_path, monkeypatch, os_scheduler):
+    from mnemos.cli import main
+    from mnemos import codex_dream
+    from mnemos.setup import state
+
+    monkeypatch.setattr(scheduler, 'detect_backend', lambda system=None: 'launchd')
+    monkeypatch.setattr(scheduler, 'find_claude', lambda: '/bin/claude')
+    monkeypatch.setattr(scheduler, 'find_codex', lambda: None)
+    for agent in ('nova', 'other'):
+        assert main(['daemon', 'install', '--hours', '--agent-id', agent, '--write']) == 0
+    before = {p: p.read_bytes() for p in scheduler.launchd_plist_path('other', scheduler.HOUR_JOBS[0]).parent.glob('*other*')}
+    mine, ours, dream = (scheduler.launchd_plist_path('nova', job) for job in scheduler.HOUR_JOBS)
+    switch = ['hours', 'runner', 'codex', '--model', 'custom-model', '--agent-id', 'nova', '--write']
+    assert main(switch) == 1
+    assert mine.exists()  # no Codex found: a working schedule is left as it is
+    assert state.hour_runner('nova')['runner'] == 'claude-code'
+    monkeypatch.setattr(scheduler, 'find_codex', lambda: '/bin/codex')
+
+    def invalid_model(*args, **kwargs):
+        raise ValueError('The selected model is not cached.')
+
+    monkeypatch.setattr(codex_dream, 'model_catalog', invalid_model)
+    assert main(switch) == 1
+    assert mine.exists() and state.hour_runner('nova')['runner'] == 'claude-code'
+    monkeypatch.setattr(codex_dream, 'model_catalog', lambda *args: {})
+
+    def invalid_policy(*args, **kwargs):
+        raise ValueError('Managed policy requires hooks.')
+
+    monkeypatch.setattr(codex_dream, 'isolation', invalid_policy)
+    assert main(switch) == 1 and mine.exists()
+    monkeypatch.setattr(codex_dream, 'isolation', lambda *args: [])
+    assert main(switch) == 0
+    assert not mine.exists() and not ours.exists() and dream.exists()
+    import plistlib
+    assert plistlib.loads(dream.read_bytes())['ProgramArguments'][-4:] == [
+        '--runner', 'codex', '--model', 'custom-model']
+    assert state.hour_runner('nova') == {'runner': 'codex', 'model': 'custom-model'}
+    assert all(p.read_bytes() == contents for p, contents in before.items())
+    assert main(['daemon', 'uninstall', '--hours', '--agent-id', 'nova', '--write']) == 0
+    assert state.hour_runner('nova') == {'runner': 'codex', 'model': 'custom-model'}
+    assert not dream.exists()
