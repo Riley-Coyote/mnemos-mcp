@@ -21,6 +21,10 @@ Claude Code's own flags, so it holds whatever the model. Which model runs the
 hour, and who the hour is, is ``hour_mind``'s answer; nothing refuses a mind
 for the company that made it.
 
+Codex runs one hour too, the dream, walled in by its own flags and a model
+catalog with every tool but its memory's taken out (``codex_dream``): on the
+person's Codex account, as the model they chose for it (``codex_mind``).
+
 Every other agent can have an hour handed to it (``--handoff``): the same
 prompt, from the same words and the same material, printed for the agent to
 take in its own session with its own tools, and recorded like any hour so
@@ -42,6 +46,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import shutil
 import sqlite3
 import subprocess
@@ -185,14 +190,15 @@ HANDOFF_KEPT = {
 }
 
 
-def hand_off_model(path, scope) -> str:
-    """The model whose memory this is, for a hand-off: the person's own choice
+def hand_off_model(path, scope, model=None) -> str:
+    """The model whose memory this is, for a hand-off: the one named for it
+    (``mnemos life --model``), else the person's own choice
     (MNEMOS_HOUR_MODEL), else the memory's resident, else ``""``: any model
     can take an hour handed to it.
     The questions an hour gives are the ones asked of that model line. Inside
     Hermes the choice is the speaking profile's, asked of Hermes, never the
     gateway's own environment (``named_in_the_environment``)."""
-    chosen = named_in_the_environment("MNEMOS_HOUR_MODEL").strip()
+    chosen = (model or "").strip() or named_in_the_environment("MNEMOS_HOUR_MODEL").strip()
     if chosen:
         return chosen
     from .interface.context_packet import resident_model
@@ -218,8 +224,10 @@ def builtin_refusal(runner: str, kind: str) -> str:
     hand = f" Hand the hour to it instead: mnemos life --hour {kind} --handoff"
     if harness is None:
         return f"Mnemos doesn't know an agent called {runner}." + hand
-    if harness.key == "claude-code":
+    if harness.key == "claude-code" or (harness.key == "codex" and kind == "dream"):
         return ""
+    if harness.key == "codex":
+        return "Codex runs only the dream." + hand
     built = harness.hours.runner if harness.hours else None
     if built is None:
         return f"Mnemos has no built-in run for {harness.label}." + hand
@@ -363,6 +371,52 @@ def hour_mind(path, scope, *, config_dir=None, environ=None) -> tuple[str, str]:
               or endpoint_env(config_dir, environ).get("ANTHROPIC_MODEL", "").strip()
               or HOUR_MODEL)
     return engine, (name or engine)
+
+
+# What a Codex dream says when there's no model to run it as (``codex_mind``).
+CODEX_NO_MODEL = (
+    "Choose a Codex model with --model, MNEMOS_HOUR_MODEL, or "
+    "mnemos hours runner codex --model <model-id> --write."
+)
+
+
+def codex_mind(path, scope, *, model=None, environ=None, kept=None) -> tuple[str, str, str]:
+    """Who a Codex dream is and what runs it: ``(engine, identity, "")``, or
+    ``("", "", why)`` when there's no model to run it as.
+
+    The engine, the model given to ``codex exec --model``, is the first of:
+    ``model`` (``mnemos life --model``, which the dream's scheduled job
+    carries); MNEMOS_HOUR_MODEL; the Codex model the person chose for this
+    agent (``state.hour_runner``); the memory's own model when it isn't
+    Claude (its resident; for a mind that signs with its name, the model its
+    newest introduction under that name gave). Codex runs no Claude model,
+    so a memory that is mostly Claude's, or one with nothing signed, needs
+    one chosen. ``life.model`` (``mnemos hours model``) is Claude Code's and
+    is never read here. The identity is who the dream is, as in
+    ``hour_mind``: the declared name for a mind that signs with it.
+
+    ``kept`` stands in for the Codex model kept for the agent, for a check
+    made before a new choice is written (``""``: none will be kept)."""
+    environ = os.environ if environ is None else environ
+    from .interface.context_packet import resident_model
+
+    store = ReadOnlyEngramStore(path)
+    try:
+        resident = resident_model(store, scope)
+        name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+    finally:
+        store.close()
+    chosen = ((model or "").strip() or (environ.get("MNEMOS_HOUR_MODEL") or "").strip()
+              or (state.hour_runner(scope["agent_id"])["model"] if kept is None else kept))
+    if chosen:
+        return chosen, name or chosen, ""
+    own = introduced if name else resident
+    if not own:
+        return "", "", CODEX_NO_MODEL
+    if is_claude(own):
+        return "", "", (f"This memory is mostly {own}'s; choose a Codex --model explicitly "
+                        "(mnemos hours runner codex --model <model-id> --write).")
+    return own, name or own, ""
 
 
 def _unreached(engine, env) -> str:
@@ -872,11 +926,19 @@ def _server_env(hour_id, environ=None) -> dict[str, str]:
 
 
 def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_bin, model=HOUR_MODEL,
-                       online=False, environ=None):
+                       online=False, environ=None, runner="claude-code", config_dir=None):
     """The hour's mcp.json, its settings.json and its command. ``environ`` is
     the environment its claude process runs with (``os.environ`` when not
     given): what of Mnemos's own settings its memory server is given comes
-    from it (``_server_env``)."""
+    from it (``_server_env``).
+
+    With the Codex runner (a dream; ``claude_bin`` is then the codex
+    command), the second is the model catalog Codex runs it with instead of
+    settings.json (``codex_dream.model_catalog``), read from Codex's login
+    (``config_dir``), and the command asks Codex first whether it can run
+    one walled in (``codex_dream.command``). Its memory server keeps to this
+    store: shared memory off, and a light wake, which spends nothing a
+    session would."""
     folders = read_dirs()
     named, allowed = hour_tools(kind, online)
     mcp = {"mcpServers": {"mnemos": {
@@ -885,6 +947,13 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
                  "--person-id", scope["person_id"], "--project-scope", scope["project_scope"], "serve"],
         "env": _server_env(hour_id, environ),
     }}}
+    if runner == "codex":
+        from . import codex_dream
+
+        mcp["mcpServers"]["mnemos"]["env"].update(MNEMOS_SHARED_MEMORY="off", MNEMOS_WAKE="light")
+        mcp["mcpServers"]["mnemos"]["env"].pop("MNEMOS_SHARED_MEMORY_DB", None)
+        return (mcp, codex_dream.model_catalog(model, config_dir),
+                codex_dream.command(claude_bin, model, folder, mcp, config_dir))
     from .setup import scheduler
 
     deny = []
@@ -1011,25 +1080,45 @@ def _same_model(configured: str, seen: str) -> bool:
     return bool(name) and name == reported and (not ours or not theirs or ours == theirs)
 
 
-def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_MODEL):
+def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_MODEL,
+           runner="claude-code"):
+    """Run the hour's command and read what it streams: its usage, the web
+    it used, and whether it ran as the model it was started as. It is
+    stopped at the time limit or the token ceiling. Codex says what its
+    turn used only when the turn ends, so for a Codex dream the time limit
+    is the only bound: one that went past the ceiling is recorded so.
+
+    A Codex dream's events are read through ``codex_dream.Events``, which
+    stops the run at the first thing it does that isn't its memory's
+    (``guard``). Codex runs in a process group of its own, and the whole
+    group is stopped, so its memory server goes with it. Its exec events
+    don't say which model served it: the hour's model is the one asked for."""
+    from .codex_dream import Events
+
+    codex = Events() if runner == "codex" else None
     usage_by_id = {}
     web = {"searched": [], "read": []}
     web_calls: set = set()
     result = None
-    model = ""
+    model = hour if codex else ""
     seen_model = None
+    past_ceiling = False
     last_synthetic = ""
     stopped = []
     stop_lock = threading.Lock()
     with (folder / "stderr.txt").open("w") as stderr, (folder / "stream.jsonl").open("w") as stream:
         proc = subprocess.Popen(cmd, cwd=studio, env=env, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=stderr, text=True, bufsize=1)
+                                stdout=subprocess.PIPE, stderr=stderr, text=True, bufsize=1,
+                                **({"start_new_session": True} if codex else {}))
 
         def stop(cause):
             with stop_lock:
                 if stopped:
                     return
                 stopped.append(cause)
+            if codex:
+                _stop_group(proc)
+                return
             proc.terminate()
             try:
                 proc.wait(timeout=STOP_GRACE_SECONDS)
@@ -1051,6 +1140,12 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                     event = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
+                if codex:
+                    event = codex.accept(event) if isinstance(event, dict) else None
+                    if codex.forbidden:
+                        stop("guard")
+                    if event is None:
+                        continue
                 if event.get("type") == "system" and event.get("subtype") == "init":
                     model = event.get("model") or ""
                     if (isinstance(model, str) and model and model != "<synthetic>"
@@ -1080,6 +1175,11 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
                         stop("tokens")
                 elif event.get("type") == "result":
                     result = event
+                    if codex:
+                        # Codex says what a turn used only when it ends, so
+                        # the ceiling can't stop it: going past is recorded.
+                        used = event.get("usage") or {}
+                        past_ceiling = used.get("input_tokens", 0) + used.get("output_tokens", 0) > max_tokens
             rc = proc.wait()
         finally:
             if proc.poll() is None:
@@ -1090,7 +1190,9 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
             proc.stdout.close()
     tokens = _tokens([result.get("usage", {})] if result is not None else list(usage_by_id.values()))
     cause = stopped[0] if stopped else ""
-    if seen_model is not None:
+    if codex and codex.forbidden:
+        status, reason = "failed", f"Codex attempted a non-memory action: {codex.forbidden}."
+    elif seen_model is not None:
         status, reason = "skipped", (
             f"The hour ran as {seen_model}, not {hour}, so nothing it wrote was kept."
         )
@@ -1098,6 +1200,10 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
         status, reason = "done", f"Stopped at the token ceiling ({max_tokens:,})."
     elif cause == "time":
         status, reason = "done", f"Stopped at the time limit ({max_seconds / 60:g} minutes)."
+    elif codex and rc != 0:
+        status, reason = "failed", f"codex exited with code {rc}: " + (folder / "stderr.txt").read_text()[-400:].strip()
+        if result is not None and result.get("is_error"):
+            reason = "The session ended with an error: " + _line(str(result.get("result", ""))) + "; " + reason
     elif result is not None and result.get("is_error"):
         status, reason = "failed", "The session ended with an error: " + _line(str(result.get("result", "")))
     elif result is not None:
@@ -1105,7 +1211,10 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
     elif rc != 0:
         status, reason = "failed", f"claude exited with code {rc}: " + (folder / "stderr.txt").read_text()[-400:].strip()
     else:
-        status, reason = "failed", "claude ended without a result."
+        status, reason = "failed", "codex ended without a result." if codex else "claude ended without a result."
+    if status == "done" and not reason and past_ceiling:
+        reason = (f"Went past the token ceiling ({max_tokens:,}): Codex reports tokens only "
+                  "when its turn ends.")
     if status == "done" and not reason and last_synthetic:
         reason = "Claude Code said: " + _line(last_synthetic)
     outcome = {
@@ -1114,7 +1223,24 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
     }
     if web["searched"] or web["read"]:
         outcome["web"] = web
-    return outcome, seen_model is not None
+    return outcome, seen_model is not None or bool(codex and codex.forbidden)
+
+
+def _stop_group(proc) -> None:
+    """Stop a process and everything it started (its process group, which it
+    leads: ``start_new_session``), the gentle way first, then for good."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def _answered(store, ids) -> list[str]:
@@ -1127,7 +1253,7 @@ def _answered(store, ids) -> list[str]:
     ).fetchall()]
 
 
-def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out) -> dict:
+def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out, model=None) -> dict:
     """An hour handed to the agent: the prompt the hour would get, printed to
     ``out`` for the agent to take in its own session, and recorded like any
     hour (a done hour on the live store) so the next one's material moves on
@@ -1145,7 +1271,7 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out) -> dict:
             return {"status": "failed", "reason": f"There is no memory store at {live}."}
         records = _records(records_path)
         since = since_for(kind, records)
-        model = hand_off_model(live, scope)
+        model = hand_off_model(live, scope, model)
         prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
         print(f"Dry run · {kind} hour · hand-off · nothing recorded", file=out)
         print(f"Store: {live}", file=out)
@@ -1180,7 +1306,7 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out) -> dict:
             if not live.exists():
                 record.update(status="failed", reason=f"There is no memory store at {live}.")
                 return record
-            model = hand_off_model(live, scope)
+            model = hand_off_model(live, scope, model)
             record["model"] = model
             prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
             record["waiting"] = waiting
@@ -1210,6 +1336,23 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out) -> dict:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+def _codex_env(hour_id, config_dir, engine, identity, environ=None) -> dict[str, str]:
+    """The environment of a Codex dream's codex process: this one's, without
+    what an app or session it was started from gave its own Codex
+    (``codex_dream.environment``), the hour's id, the Codex login the dream
+    uses (``config_dir``, CODEX_HOME), and for a mind that signs with its
+    name MNEMOS_AGENT_MODEL, as ``_hour_env`` sets it."""
+    from .codex_dream import environment
+
+    env = environment(dict(os.environ if environ is None else environ))
+    env["MNEMOS_HOUR_ID"] = hour_id
+    if config_dir is not None:
+        env["CODEX_HOME"] = str(Path(config_dir).expanduser())
+    if identity != engine and not (env.get("MNEMOS_AGENT_MODEL") or "").strip():
+        env["MNEMOS_AGENT_MODEL"] = identity
+    return env
+
+
 def _hour_env(hour_id, config_dir, engine, identity, environ=None) -> dict[str, str]:
     """The environment of the hour's claude process: this one's, the hour's
     id, the Claude login the hours use (``config_dir``), the endpoint it
@@ -1228,12 +1371,112 @@ def _hour_env(hour_id, config_dir, engine, identity, environ=None) -> dict[str, 
     return env
 
 
+def _codex_dream(record, *, hour_id, folder, store, scope, agent_id, model, identity, prompt,
+                 config_dir, max_seconds, max_tokens):
+    """Run a dream through Codex (``codex_dream``) and watch it (``_watch``):
+    ``(outcome, guarded)``, or ``(None, False)`` with ``record`` saying why
+    when it couldn't start: no codex or mnemos command, or Codex can't run a
+    dream walled in, or has no catalog entry for the model. It runs in the
+    hour's own folder, where its files are; nothing in the studio is read."""
+    from .codex_dream import PREAMBLE
+
+    codex_bin = os.environ.get("MNEMOS_CODEX_BIN") or shutil.which("codex")
+    mnemos_bin = os.environ.get("MNEMOS_LIFE_MNEMOS_BIN") or shutil.which("mnemos")
+    if not codex_bin or not mnemos_bin:
+        record.update(status="failed", reason="The codex command wasn't found." if not codex_bin
+                      else "The mnemos command wasn't found.")
+        return None, False
+    folder.mkdir(exist_ok=True)
+    env = _codex_env(hour_id, config_dir, model, identity)
+    try:
+        mcp, catalog, cmd = _files_and_command("dream", hour_id, folder, store, scope, codex_bin, mnemos_bin,
+                                               model, False, env, runner="codex", config_dir=config_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        record.update(status="failed", reason=str(exc) or type(exc).__name__)
+        return None, False
+    prompt = PREAMBLE + prompt
+    (folder / "prompt.md").write_text(prompt)
+    (folder / "mcp.json").write_text(json.dumps(mcp, indent=2))
+    (folder / "model-catalog.json").write_text(json.dumps(catalog, indent=2))
+    try:
+        marker = EngramStore(store)
+        try:
+            marker.mark_lived(agent_id)
+        finally:
+            marker.close()
+    except Exception:
+        pass
+    return _watch(cmd, folder, env, folder, prompt, max_seconds, max_tokens, model, runner="codex")
+
+
+def _codex_dry_run(kind, *, resolved, scope, live, hours, records, since, store_copy, config_dir,
+                   model, out) -> dict:
+    """What a Codex dream would be given and run, printed to ``out``: its
+    model, its prompt, its command, its mcp.json and its model catalog.
+    Codex is asked whether it can run one walled in, reading only; nothing
+    is run with a model and nothing is recorded."""
+    from .codex_dream import PREAMBLE
+
+    engine, identity, why = codex_mind(live, scope, model=model)
+    if not engine:
+        return {"status": "failed", "reason": why}
+    prompt, waiting, skip, _said, noted = _prepare(kind, live, since, scope, identity,
+                                                   resolved.agent_id, records)
+    codex_bin = os.environ.get("MNEMOS_CODEX_BIN") or shutil.which("codex")
+    mnemos_bin = os.environ.get("MNEMOS_LIFE_MNEMOS_BIN") or shutil.which("mnemos")
+    if not codex_bin or not mnemos_bin:
+        return {"status": "failed", "reason": "The codex command wasn't found." if not codex_bin
+                else "The mnemos command wasn't found."}
+    folder = hours / "dry-run"
+    store = folder / "store.db" if store_copy else live
+    env = _codex_env("dry-run", config_dir, engine, identity)
+    try:
+        mcp, catalog, cmd = _files_and_command(kind, "dry-run", folder, store, scope, codex_bin, mnemos_bin,
+                                               engine, False, env, runner="codex", config_dir=config_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"status": "failed", "reason": str(exc) or type(exc).__name__}
+    prompt = PREAMBLE + prompt
+    print(f"Dry run · {kind} hour · nothing will run", file=out)
+    print(f"Model: {engine}", file=out)
+    if identity != engine:
+        print(f"As: {identity}", file=out)
+    print(f"Through: Codex, on its login at {config_dir} (which model served it isn't checked)", file=out)
+    print("Online: never (a dream reaches nothing but its memory)", file=out)
+    print("Tools: only its memory's own", file=out)
+    print(f"Store: {live} ({'a copy would be used' if store_copy else 'live'})", file=out)
+    print(f"Since: {_minute(since)}", file=out)
+    if skip:
+        print("The hour would skip: " + skip, file=out)
+    elif noted.get("rhymes_unseen"):
+        print("Rhymes couldn't be looked for: " + noted["rhymes_unseen"], file=out)
+    print("\n── prompt (stdin) ──\n" + prompt, file=out)
+    print("\n── command ──\n" + shlex.join(cmd), file=out)
+    print("\n── mcp.json ──\n" + json.dumps(mcp, indent=2), file=out)
+    print("\n── model-catalog.json ──\n" + json.dumps(catalog, indent=2), file=out)
+    return {"dry_run": True, "kind": kind, "skip": skip, "prompt": prompt, "waiting": waiting, **noted,
+            "online": False, "model": engine, "as": identity, "runner": "codex"}
+
+
 def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = None,
              person_id: str | None = None, project_scope: str | None = None,
              dry_run: bool = False, config_dir: str | None = None, store_copy: bool = False,
              max_minutes: float | None = None, max_tokens: int | None = None,
              max_seconds: float | None = None, out=sys.stdout,
-             handoff: bool = False, runner: str = "claude-code") -> dict:
+             handoff: bool = False, runner: str = "claude-code", model: str | None = None) -> dict:
+    """Run one quiet hour, walled in, and record it; or with ``handoff``
+    print it for the agent to take in its own session (``_hand_off``).
+
+    ``runner`` is whose command runs it: Claude Code runs all three, Codex
+    only the dream (``builtin_refusal``), each by its own name or the one
+    the agent table knows it by. ``model`` is the model Codex runs the dream
+    with (``codex_mind``), or a hand-off's model line (``hand_off_model``);
+    Claude Code's hours take theirs from ``hour_mind``."""
+    from .setup.harnesses import get
+
+    harness = get(runner)
+    if harness is not None:
+        runner = harness.key
+    chosen = (model or "").strip() or None
     started_at = datetime.now(timezone.utc).isoformat()
     resolved = resolve_scope(db_path=db_path, agent_id=agent_id, person_id=person_id,
                              project_scope=project_scope)
@@ -1244,10 +1487,20 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
     records_path = hours / "hours.jsonl"
     if handoff:
         return _hand_off(kind, resolved=resolved, scope=scope, live=live, hours=hours,
-                         dry_run=dry_run, out=out)
+                         dry_run=dry_run, out=out, model=chosen)
     refusal = builtin_refusal(runner, kind)
     if refusal:
         return {"kind": kind, "id": "", "status": "failed", "reason": refusal}
+    codex = runner == "codex"
+    if chosen and not codex:
+        return {"kind": kind, "id": "", "status": "failed", "reason": (
+            "--model chooses the model Codex runs the dream with. Claude Code's hours run the "
+            "model MNEMOS_HOUR_MODEL or mnemos hours model names, else their memory's own.")}
+    if codex:
+        # One login for the whole hour: the check, the catalog and the run.
+        config_dir = str(Path(
+            config_dir or os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+        ).expanduser().absolute())
     max_seconds, max_tokens, unbudgeted = budget(
         kind, max_minutes=max_minutes, max_tokens=max_tokens, max_seconds=max_seconds,
         agent_id=resolved.agent_id,
@@ -1259,6 +1512,10 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             return {"status": "failed", "reason": f"There is no memory store at {live}."}
         records = _records(records_path)
         since = since_for(kind, records)
+        if codex:
+            return _codex_dry_run(kind, resolved=resolved, scope=scope, live=live, hours=hours,
+                                  records=records, since=since, store_copy=store_copy,
+                                  config_dir=config_dir, model=chosen, out=out)
         model, identity = hour_mind(live, scope, config_dir=config_dir)
         online = hour_online(resolved.agent_id, kind)
         prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, identity,
@@ -1350,7 +1607,16 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
                 if integrity != "ok":
                     record.update(status="failed", reason="The store copy failed its integrity check.")
                     return record
-            model, identity = hour_mind(store, scope, config_dir=config_dir)
+            if codex:
+                model, identity, why = codex_mind(store, scope, model=chosen)
+                if not model:
+                    record.update(status="failed", reason=why)
+                    return record
+                record["runner"] = runner
+                # Codex's exec events don't say which model served the run.
+                record["model_verified"] = False
+            else:
+                model, identity = hour_mind(store, scope, config_dir=config_dir)
             record["model"] = model
             if identity != model:
                 record["as"] = identity
@@ -1365,40 +1631,51 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             if skip:
                 record.update(status="skipped", reason=skip)
                 return record
-            claude_bin = os.environ.get("MNEMOS_CLAUDE_BIN") or shutil.which("claude")
-            mnemos_bin = os.environ.get("MNEMOS_LIFE_MNEMOS_BIN") or shutil.which("mnemos")
-            if not claude_bin or not mnemos_bin:
-                record.update(status="failed", reason="The claude command wasn't found." if not claude_bin else "The mnemos command wasn't found.")
-                return record
-            folder.mkdir(exist_ok=True)
-            env = _hour_env(hour_id, config_dir, model, identity)
-            mcp, settings, cmd = _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_bin,
-                                                    model, online, env)
-            (folder / "prompt.md").write_text(prompt)
-            (folder / "mcp.json").write_text(json.dumps(mcp, indent=2))
-            (folder / "settings.json").write_text(json.dumps(settings, indent=2))
-            studio = studio_dir(resolved.agent_id)
-            (studio / "worktrees").mkdir(parents=True, exist_ok=True)
-            # Nothing in the studio configures Claude Code for this hour, and
-            # the record says what was moved aside, one path at a time: a move
-            # that fails ends the hour before Claude starts.
-            for path in _set_aside(studio, folder):
-                record.setdefault("set_aside", []).append(path)
-            # An hour is the agent living: the day counts on its own clock, in
-            # the store the hour uses.
-            try:
-                marker = EngramStore(store)
+            if codex:
+                outcome, guarded = _codex_dream(
+                    record, hour_id=hour_id, folder=folder, store=store, scope=scope,
+                    agent_id=resolved.agent_id, model=model, identity=identity, prompt=prompt,
+                    config_dir=config_dir, max_seconds=max_seconds, max_tokens=max_tokens,
+                )
+                if outcome is None:
+                    return record
+                launched = True
+                record.update(outcome)
+            else:
+                claude_bin = os.environ.get("MNEMOS_CLAUDE_BIN") or shutil.which("claude")
+                mnemos_bin = os.environ.get("MNEMOS_LIFE_MNEMOS_BIN") or shutil.which("mnemos")
+                if not claude_bin or not mnemos_bin:
+                    record.update(status="failed", reason="The claude command wasn't found." if not claude_bin else "The mnemos command wasn't found.")
+                    return record
+                folder.mkdir(exist_ok=True)
+                env = _hour_env(hour_id, config_dir, model, identity)
+                mcp, settings, cmd = _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_bin,
+                                                        model, online, env)
+                (folder / "prompt.md").write_text(prompt)
+                (folder / "mcp.json").write_text(json.dumps(mcp, indent=2))
+                (folder / "settings.json").write_text(json.dumps(settings, indent=2))
+                studio = studio_dir(resolved.agent_id)
+                (studio / "worktrees").mkdir(parents=True, exist_ok=True)
+                # Nothing in the studio configures Claude Code for this hour, and
+                # the record says what was moved aside, one path at a time: a move
+                # that fails ends the hour before Claude starts.
+                for path in _set_aside(studio, folder):
+                    record.setdefault("set_aside", []).append(path)
+                # An hour is the agent living: the day counts on its own clock, in
+                # the store the hour uses.
                 try:
-                    marker.mark_lived(resolved.agent_id)
-                finally:
-                    marker.close()
-            except Exception:
-                pass
-            outcome, guarded = _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, model)
-            launched = True
-            record.update(outcome)
-            if record["status"] == "failed" and _unreached(model, env):
-                record["reason"] = (record["reason"] + " " + UNREACHED).strip()
+                    marker = EngramStore(store)
+                    try:
+                        marker.mark_lived(resolved.agent_id)
+                    finally:
+                        marker.close()
+                except Exception:
+                    pass
+                outcome, guarded = _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, model)
+                launched = True
+                record.update(outcome)
+                if record["status"] == "failed" and _unreached(model, env):
+                    record["reason"] = (record["reason"] + " " + UNREACHED).strip()
             if guarded:
                 writer = EngramStore(store)
                 try:

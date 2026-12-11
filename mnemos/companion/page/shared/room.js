@@ -687,8 +687,10 @@ export class Room {
   }
   hoursPanel() {
     const { who, life } = this.ctx();
+    /* who runs them is only shown here, with the command that changes it: Codex runs the dream alone */
+    const runner = life.quietHours?.runner || {}, codex = runner.runner === 'codex', whose = person(who) === 'you' ? 'your' : `${esc(person(who))}’s`;
     const head = `<div class="set-title">Quiet hours</div>
-        <p class="set-d">Time between conversations that’s ${esc(who.name)}’s own: an hour a day to itself, half an hour for the day’s work, and a short time each night to dream over its memory. ${life.quietHours?.via ? `They run Claude Code on its own, through the endpoint ${person(who) === 'you' ? 'your' : `${esc(person(who))}’s`} Claude Code uses (${esc(life.quietHours.via)}), on that account.` : `They run Claude on its own and use ${person(who) === 'you' ? 'your' : `${esc(person(who))}’s`} Claude plan.`}</p>`;
+        <p class="set-d">Time between conversations that’s ${esc(who.name)}’s own: an hour a day to itself, half an hour for the day’s work, and a short time each night to dream over its memory. ${codex ? `Codex runs only the dream, on ${whose} Codex account, and what it thinks over in it goes to OpenAI.` : life.quietHours?.via ? `They run Claude Code on its own, through the endpoint ${whose} Claude Code uses (${esc(life.quietHours.via)}), on that account.` : `They run Claude on its own and use ${whose} Claude plan.`}</p>`;
     const saved = this.savedHours();
     if (!saved) return `<div class="belief set">${head}<p class="set-d flag">The quiet hours couldn’t be read just now. The page looks again in a moment.</p></div>`;
     const h = this.hours || saved, changed = this.hoursChanged(h, saved), dirty = Object.keys(changed).length > 0;
@@ -696,7 +698,7 @@ export class Room {
     const plan = life.schedule || [], off = plan.filter((p) => !p.loaded);
     const row = ([k, label, line]) => {
       const x = h[k], lengths = [...new Set([...LENGTHS, x.minutes].filter(Number.isFinite))].sort((m, n) => m - n);
-      const blocked = busy || (cant && !saved[k].on && !x.on);
+      const blocked = busy || ((cant || (codex && k !== 'dream')) && !saved[k].on && !x.on);
       const details = x.on ? `<div class="set-more">
           <label class="set-sub"><span class="set-s">Starts at</span><input class="set-time" type="time" data-hours-time="${k}" value="${esc(x.at)}"${busy ? ' disabled' : ''} aria-label="${label}, starts at"></label>
           <label class="set-sub"><span class="set-s">How long</span><span class="sortw"><select class="sort" data-hour-minutes="${k}"${busy ? ' disabled' : ''} aria-label="${label}, how long">${lengths.map((n) => `<option value="${n}"${n === x.minutes ? ' selected' : ''}>${lengthWord(n)}</option>`).join('')}</select></span></label>
@@ -704,13 +706,14 @@ export class Room {
             : `<div class="set-sub"><span><span class="set-s">Can go online</span>${x.online ? '<span class="set-d">It can search and read the web in this hour. Every page it reads is listed in Hours.</span>' : ''}</span>
           <button class="switch" type="button" role="switch" aria-checked="${x.online}" data-hour-online="${k}"${busy ? ' disabled' : ''}><span class="knob" aria-hidden="true"></span><span class="vh">${label}, can go online</span></button></div>`}
         </div>` : '';
-      return `<div class="set-hour"><div class="set-row"><span><span class="set-k">${label}</span><span class="set-d">${line}</span></span>
+      return `<div class="set-hour"><div class="set-row"><span><span class="set-k">${label}</span><span class="set-d">${codex && k !== 'dream' ? 'Codex runs only the dream.' : line}</span></span>
         <button class="switch" type="button" role="switch" aria-checked="${x.on}" data-hour-on="${k}"${blocked ? ' disabled' : ''}><span class="knob" aria-hidden="true"></span><span class="vh">${label}</span></button></div>${details}</div>`;
     };
     return `<div class="belief set">${head}
         <div class="set-rows">${HOUR_ROWS.map(row).join('')}</div>
         ${cant ? `<p class="set-d flag">${esc(cant)}</p>` : ''}
         ${off.length ? `<p class="set-d flag">${off.length === plan.length ? 'Scheduled, but not loaded: they won’t run until they are.' : `${plural(off.length, 'hour')} scheduled but not loaded.`}</p>` : ''}
+        ${codex ? `<p class="set-d set-foot">The dream runs through Codex, as ${esc(runner.model || 'its memory’s own model')}. To run all three through Claude Code: mnemos hours runner claude-code --write</p>` : ''}
         <div class="acts"><span class="hint${notice ? ' flag' : ''}" aria-live="polite">${esc(this.hoursHint(h, changed, notice))}</span>
           <button class="cancel" type="button" data-hours-reset="1"${dirty && !busy ? '' : ' hidden'}>Undo</button>
           <button class="send" type="button" data-hours-save="1"${dirty && !busy ? '' : ' disabled'}>${busy ? 'Saving…' : 'Save'}</button></div>

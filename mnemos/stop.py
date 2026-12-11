@@ -129,7 +129,11 @@ def _stop_hook(
         return ""
     if payload.get("stop_hook_active"):
         return ""  # already continuing for a Stop hook: never again in this turn
-    session = clean_session_id(payload.get("session_id")) or clean_session_id(
+    # The thread that is stopping, as the session-start and prompt hooks name
+    # it: a Codex subagent's own, else the session's.
+    from .attribution import hook_origin
+
+    session = hook_origin(payload).get("thread_id") or clean_session_id(
         env.get("CLAUDE_CODE_SESSION_ID")
     )
     if not session:
