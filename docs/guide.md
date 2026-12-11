@@ -64,9 +64,9 @@ the upkeep and says whether the quiet hours are on. For Codex, Cursor or another
 To take Mnemos out again: `mnemos uninstall` says what it would remove from
 each agent. `mnemos uninstall <agent> --write` (`claude-code`,
 `claude-desktop`, `codex`, `gemini`, `grok`, `openclaw` or `hermes`, with
-`--profile` for one Hermes profile) takes it out of that agent alone: its hooks
-and its own server. Every other agent keeps its memory, and the scheduled
-upkeep stays, since another agent may open the same memory.
+`--profile` for one Hermes profile) takes it out of that agent alone: its hooks,
+its own server and its quiet hours. Every other agent keeps its memory, and the
+scheduled upkeep stays, since another agent may open the same memory.
 `mnemos uninstall --all --write` takes it out of every agent at once, with its
 scheduled jobs; `--write` with neither removes nothing. Anyone else's hooks and
 servers stay. The memories stay too, in `~/.mnemos`; they're the agent's, so

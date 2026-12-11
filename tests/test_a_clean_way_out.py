@@ -206,3 +206,69 @@ def test_an_unknown_agent_or_an_agent_with_all_is_refused(setup_done, capsys):
     assert cli.main(["uninstall", "codex", "--profile", "work", "--write"]) == 1
     assert _files(setup_done) == before
     assert not setup_done["asked"].exists()
+
+
+def _scheduled(os_scheduler, agent_id: str) -> dict:
+    """Upkeep and the three quiet hours, scheduled on the fake launchd for one memory,
+    as `mnemos hours` and `daemon install` leave them."""
+    from mnemos.setup import scheduler
+
+    blueprint = scheduler.plan(agent_id=agent_id, mnemos_command="mnemos", has_model=False,
+                               backend="launchd")
+    for entry in [*blueprint["entries"], *blueprint["hours"]]:
+        entry["path"].parent.mkdir(parents=True, exist_ok=True)
+        entry["path"].write_text("<plist/>")
+        os_scheduler.loaded.add(entry["path"].stem)
+    return {"upkeep": [e["path"] for e in blueprint["entries"]],
+            "hours": [e["path"] for e in blueprint["hours"]]}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake claude and codex are shell scripts")
+def test_claude_codes_quiet_hours_go_with_it_and_nothing_else_does(setup_done, os_scheduler, monkeypatch,
+                                                                    capsys):
+    # The hours start Claude Code on the person's plan. Left behind, they kept doing it
+    # after Mnemos had been taken out of Claude Code.
+    from mnemos.setup import scheduler
+    from mnemos.simple_scope import resolve_scope
+
+    monkeypatch.setattr(scheduler, "detect_backend", lambda system=None: "launchd")
+    own = resolve_scope().agent_id  # Claude Code's hooks name no memory: the default one
+    claude_code = _scheduled(os_scheduler, own)
+    other = _scheduled(os_scheduler, "nova")
+
+    # Codex has no hours of its own: taking it out leaves every job.
+    assert cli.main(["uninstall", "codex", "--write"]) == 0
+    assert all(p.exists() for p in [*claude_code["hours"], *claude_code["upkeep"], *other["hours"]])
+    capsys.readouterr()
+
+    assert cli.main(["uninstall", "claude-code"]) == 0
+    said = capsys.readouterr().out
+    assert f"Claude Code: its quiet hours for {own} (its own hour, our hour, the dream) in" in said
+    assert all(p.exists() for p in claude_code["hours"]), "a preview takes nothing off"
+
+    os_scheduler.calls.clear()
+    assert cli.main(["uninstall", "claude-code", "--write"]) == 0
+    said = capsys.readouterr().out
+    assert "its quiet hours for" in said and "removed from this machine's scheduler" in said
+    assert not any(p.exists() for p in claude_code["hours"])
+    assert sorted(c[2] for c in os_scheduler.calls) == sorted(p.stem for p in claude_code["hours"])
+    # The memory's upkeep stays (another agent may open it), and so do another memory's hours.
+    assert all(p.exists() for p in [*claude_code["upkeep"], *other["upkeep"], *other["hours"]])
+    assert "Upkeep for that memory stays scheduled" in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake claude and codex are shell scripts")
+def test_all_takes_out_claude_codes_hours_when_its_memory_is_not_the_default(setup_done, os_scheduler,
+                                                                              monkeypatch, capsys):
+    from mnemos.setup import scheduler
+
+    monkeypatch.setattr(scheduler, "detect_backend", lambda system=None: "launchd")
+    settings = setup_done["config"] / "settings.json"
+    settings.write_text(json.dumps({"hooks": {"SessionStart": [{"matcher": "*", "hooks": [{
+        "type": "command", "timeout": 15,
+        "command": "/opt/bin/mnemos hook session-start --agent-id claude-code"}]}]}}))
+    claude_code = _scheduled(os_scheduler, "claude-code")
+
+    assert cli.main(["uninstall", "--all", "--write"]) == 0
+    assert "its quiet hours for claude-code" in capsys.readouterr().out
+    assert not any(p.exists() for p in claude_code["hours"])

@@ -134,10 +134,12 @@ silent things now say so.
   `mnemos uninstall --all --write`. A bare `mnemos uninstall` still shows what it would remove.
 - **`mnemos uninstall <agent> --write` takes Mnemos out of that agent alone** (`claude-code`,
   `claude-desktop`, `codex`, `gemini`, `grok`, `openclaw` or `hermes`, with `--profile` for one
-  Hermes profile): its hooks, its own server, and the quiet-hour jobs in Hermes's or OpenClaw's
-  own scheduler. Every other agent is left as it is. The memory stays, and so does its scheduled
-  upkeep, since another agent may open the same memory; it says how to remove the upkeep when none
-  does. Codex's hooks are looked for under `CODEX_HOME`, where connect writes them.
+  Hermes profile): its hooks, its own server, and its quiet hours. For Claude Code those are the
+  hour jobs `mnemos hours` scheduled for its memory, since they start Claude Code on your plan; for
+  Hermes and OpenClaw, the hour jobs in their own schedulers. Codex, Gemini CLI and Grok have no
+  hour jobs to remove. Every other agent is left as it is. The memory stays, and so does its
+  scheduled upkeep, since another agent may open the same memory; it says how to remove the upkeep
+  when none does. Codex's hooks are looked for under `CODEX_HOME`, where connect writes them.
 - **Connect's refusal points at the safe way.** When an agent already has a server for another
   memory, connect names that memory and gives the two commands that touch only that agent:
   `mnemos uninstall <agent> --write`, then `mnemos connect <agent> --write` with the memory asked

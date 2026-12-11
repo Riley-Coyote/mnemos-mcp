@@ -1935,15 +1935,7 @@ def _hours_apply(plan: dict, *, answered: bool) -> str | None:
         return _NO_CLAUDE
     try:
         if plan["remove"]:
-            if backend in ("launchd", "systemd"):
-                _unschedule(backend, plan["remove"])
-            else:
-                merged = scheduler.merge_cron_lines(
-                    scheduler.read_crontab(), [], agent_id,
-                    replacing=[entry["job"].name for entry in plan["remove"]],
-                )
-                if not scheduler.write_crontab(merged):
-                    raise RuntimeError("the crontab could not be written")
+            _take_hours_off(blueprint, plan["remove"])
         if plan["schedule"]:
             _apply_schedule(blueprint, plan["schedule"], [])
     except (OSError, RuntimeError) as exc:
@@ -1957,6 +1949,24 @@ def _hours_apply(plan: dict, *, answered: bool) -> str | None:
     if answered:
         _state.record_answered(agent_id)
     return None
+
+
+def _take_hours_off(blueprint: dict, entries: list[dict]) -> None:
+    """Take these hour jobs off this machine's scheduler, and no other job:
+    their launchd job, their systemd units, their crontab line. Raises
+    OSError or RuntimeError when the scheduler won't."""
+    from .setup import scheduler
+
+    backend = blueprint["backend"]
+    if backend in ("launchd", "systemd"):
+        _unschedule(backend, entries)
+        return
+    merged = scheduler.merge_cron_lines(
+        scheduler.read_crontab(), [], blueprint["agent_id"],
+        replacing=[entry["job"].name for entry in entries],
+    )
+    if not scheduler.write_crontab(merged):
+        raise RuntimeError("the crontab could not be written")
 
 
 def _online_word(kind: str, online: bool) -> str:
@@ -5495,15 +5505,44 @@ def _hours_taken_out(*, write: bool, keys: tuple[str, ...] = ("hermes", "opencla
     return done, problems
 
 
+def _claude_code_hours_out(agent_id: str, *, write: bool) -> tuple[list[str], list[str]]:
+    """Claude Code's quiet hours: the hour jobs ``mnemos hours`` scheduled on this
+    machine for the memory Claude Code opens. They start Claude Code, on the person's
+    plan or endpoint, so they go with it. Only those three: the memory's upkeep stays,
+    since another agent may open it, and so does what's kept of the hours (their times,
+    the person's answer), so connecting again finds them as they were."""
+    from .setup import scheduler
+
+    backend = scheduler.detect_backend()
+    if backend == "unsupported":
+        return [], []
+    blueprint = scheduler.plan(agent_id=agent_id, mnemos_command="mnemos", has_model=False, backend=backend)
+    crontab = _read_crontab_safe() if backend == "crontab" else ""
+    found = scheduler.installed(blueprint, list(blueprint["hours"]), crontab)
+    if not found:
+        return [], []
+    if write:
+        try:
+            _take_hours_off(blueprint, found)
+        except (OSError, RuntimeError) as exc:
+            return [], [f"Claude Code: its quiet hours couldn't be taken off the scheduler: {exc}"]
+    names = ", ".join(HOUR_NAMES[entry["job"].name.removeprefix("hour-")] for entry in found)
+    return [f"Claude Code: its quiet hours for {agent_id} ({names}) "
+            f"{'removed from' if write else 'in'} this machine's scheduler"], []
+
+
 # What `mnemos uninstall <agent>` can take Mnemos out of, in the order --all goes.
 _UNINSTALL_AGENTS = ("claude-code", "claude-desktop", "codex", "gemini", "grok", "openclaw", "hermes")
 
 
 def _take_mnemos_out_of(key: str, name: str, *, write: bool,
-                        hermes_homes: list[Path] | None = None) -> tuple[list[str], list[str]]:
+                        hermes_homes: list[Path] | None = None,
+                        claude_code_hours: str | None = None) -> tuple[list[str], list[str]]:
     """Take Mnemos out of one agent: its hooks, its own server, and what else connect put
     there for it. Nothing of any other agent's is touched; Grok's borrowed server and the
-    Claude Code hooks Grok also runs are Claude Code's, so they stay with it."""
+    Claude Code hooks Grok also runs are Claude Code's, so they stay with it.
+    ``claude_code_hours`` is the memory whose quiet hours are Claude Code's (they run
+    Claude Code), taken out with it; None leaves them to the caller."""
     from .setup import connect as _connect
     from .setup import harnesses as _harnesses
 
@@ -5565,6 +5604,10 @@ def _take_mnemos_out_of(key: str, name: str, *, write: bool,
 
     if key in ("hermes", "openclaw"):
         said, trouble = _hours_taken_out(write=write, keys=(key,), hermes_homes=hermes_homes)
+        done.extend(said)
+        problems.extend(trouble)
+    if key == "claude-code" and claude_code_hours:
+        said, trouble = _claude_code_hours_out(claude_code_hours, write=write)
         done.extend(said)
         problems.extend(trouble)
     return done, problems
@@ -5636,10 +5679,24 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
                 else:
                     os.environ["HERMES_HOME"] = home_was
 
+    # Claude Code's quiet hours are its memory's hour jobs: they run Claude Code. With
+    # --all, the scope's own go with its upkeep below; Claude Code's go here when its
+    # memory is another.
+    claude_code_hours = None
+    if key in (None, "claude-code"):
+        from .simple_scope import resolve_scope
+
+        found = kept if key else _connect.existing_scope(_harnesses.get("claude-code"))
+        memory = (resolve_scope(agent_id=found[0], db_path=found[1]) if found and any(found)
+                  else _cli_scope(args))
+        if key or memory.agent_id != _cli_scope(args).agent_id:
+            claude_code_hours = memory.agent_id
+
     done: list[str] = []
     problems: list[str] = []
     for each in (key,) if key else _UNINSTALL_AGENTS:
-        said, trouble = _take_mnemos_out_of(each, args.name, write=write, hermes_homes=hermes_homes)
+        said, trouble = _take_mnemos_out_of(each, args.name, write=write, hermes_homes=hermes_homes,
+                                            claude_code_hours=claude_code_hours)
         done.extend(said)
         problems.extend(trouble)
 
