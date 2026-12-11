@@ -265,9 +265,10 @@ def _other_memories_lines(h: hs.Harness, st: cn.Status, elsewhere: list[cn.Opene
         )
     sharing = cn.who_else_opens(_db_of(st), h)
     if sharing:
+        many = len(sharing) > 1
         lines.append(
-            f"{' and '.join(sharing)} opens this same memory too, so {h.label} and "
-            f"{'they' if len(sharing) > 1 else 'it'} are one agent"
+            f"{' and '.join(sharing)} {'open' if many else 'opens'} this same memory too, so "
+            f"{h.label} and {'they' if many else 'it'} are one agent"
         )
     if elsewhere or sharing:
         lines.append(

@@ -149,6 +149,8 @@ silent things now say so.
   and which other agent uses it. Codex's wake hook once woke it with Claude Code's memory, and all
   the listing said was "wakes with its memory: not set". It also says when two agents open the
   same memory, and no longer calls a memory "its own already" when it isn't named for that agent.
+  Every Hermes profile counts as an agent of its own here, read by its own settings, including
+  when the agent listed is Hermes.
 
 ## 0.7.0 (2026-11-24)
 

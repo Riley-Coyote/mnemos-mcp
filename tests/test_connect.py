@@ -222,6 +222,38 @@ def test_the_list_says_when_two_agents_open_one_memory(agents, tmp_path, capsys)
     assert "opens" not in gemini and "mnemos uninstall" not in gemini
 
 
+def _hermes_on(home: Path, agent_id: str, store: str) -> None:
+    """A Hermes home whose memory provider is Mnemos, on this store."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("memory:\n  provider: mnemos\n")
+    (home / "mnemos.json").write_text(json.dumps({"agent_id": agent_id, "db_path": store}))
+
+
+def test_the_list_finds_every_hermes_profile_on_a_memory(agents, tmp_path, capsys):
+    # Only the active HERMES_HOME was read, and Hermes was skipped when it was the agent
+    # listed, so a profile on the same memory went unsaid and the memory read as its own.
+    store = str(Path.home() / ".mnemos" / "shared.db")
+    (tmp_path / "codex").mkdir()
+    (tmp_path / "codex" / "config.toml").write_text(
+        f'[mcp_servers.mnemos]\ncommand = "{MNEMOS}"\n'
+        f'args = ["serve", "--agent-id", "shared", "--db-path", "{store}"]\n'
+    )
+    hermes = Path.home() / ".hermes"
+    _hermes_on(hermes, "shared", store)
+    # This one's store is named as the provider reads it, through $HERMES_HOME.
+    work = hermes / "profiles" / "work"
+    _hermes_on(work, "shared", "$HERMES_HOME/../../../.mnemos/shared.db")
+
+    assert main(["connect"]) == 0
+    text = _out(capsys)
+    codex = text[text.index("Codex: on this machine"):text.index("Grok:")]
+    assert "Hermes and Hermes (profile work) open this same memory too" in codex
+    listed = text[text.index("Hermes: on this machine"):]
+    assert "Codex and Hermes (profile work) open this same memory too, so Hermes and they" in listed
+    assert "Hermes and Hermes" not in listed, "the home listed isn't another agent of its own"
+    assert _calls(agents) == []
+
+
 def test_uninstalling_codex_leaves_claude_codes_memory_and_setup_alone(agents, tmp_path, capsys):
     _codex_on_two_other_memories(tmp_path)
     claude = (Path.home() / ".claude.json").read_text()

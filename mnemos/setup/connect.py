@@ -353,7 +353,10 @@ def memories_opened(harness: table.Harness) -> list[Opened]:
         home = hermes_home()
         kept = _hermes_config()
         if _read_active_provider(home / "config.yaml") == "mnemos" and (kept.agent_id or kept.db_path):
-            out.append(opened("memory provider", str(home / "mnemos.json"), (kept.agent_id, kept.db_path)))
+            # The store as the provider reads it: `$HERMES_HOME` is this home.
+            store = kept.db_path and kept.db_path.replace("${HERMES_HOME}", str(home)).replace(
+                "$HERMES_HOME", str(home))
+            out.append(opened("memory provider", str(home / "mnemos.json"), (kept.agent_id, store)))
         return out
     if harness.key == "openclaw":
         found = _openclaw_hook_scope()
@@ -379,13 +382,41 @@ def opened_elsewhere(harness: table.Harness, agent_id: str, db_path: str) -> lis
     return [o for o in memories_opened(harness) if not _same_store((o.agent_id, o.db_path), agent_id, db_path)]
 
 
+def _hermes_label(home: Path) -> str:
+    """A Hermes home, as the listing names it: each one is an agent of its own."""
+    if home.resolve() == (Path.home() / ".hermes").resolve():
+        return "Hermes"
+    if home.parent.name == "profiles":
+        return f"Hermes (profile {home.name})"
+    return f"Hermes ({home})"
+
+
 def who_else_opens(db_path: str, but: table.Harness) -> list[str]:
-    """The other agents on this machine whose own servers or hooks open this store."""
-    return [
-        h.label for h in table.HARNESSES
-        if h.key != but.key and h.level == table.INSTALLS
-        and any(_same_file(o.db_path, db_path) for o in memories_opened(h))
-    ]
+    """The other agents on this machine whose own servers, hooks or memory provider open
+    this store. Each Hermes home is an agent of its own, so every home this machine shows
+    is read by its own settings, and only the one ``but`` is (the active home, when
+    ``but`` is Hermes) is left out."""
+    from ..integrations.hermes.installer import known_hermes_homes
+    from ..integrations.hermes.scope import running_for_home
+
+    def opens(h: table.Harness) -> bool:
+        return any(_same_file(o.db_path, db_path) for o in memories_opened(h))
+
+    others: list[str] = []
+    for h in table.HARNESSES:
+        if h.level != table.INSTALLS:
+            continue
+        if h.key == "hermes":
+            here = hermes_home().resolve()
+            for home in known_hermes_homes():
+                if but.key == "hermes" and home.resolve() == here:
+                    continue
+                with running_for_home(home):
+                    if opens(h):
+                        others.append(_hermes_label(home))
+        elif h.key != but.key and opens(h):
+            others.append(h.label)
+    return others
 
 
 def on_this_machine(harness: table.Harness) -> bool:
