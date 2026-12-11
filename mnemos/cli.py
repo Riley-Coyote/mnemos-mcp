@@ -1658,7 +1658,8 @@ def _codex_ready(scope, codex_model: str) -> tuple[str, str]:
     ``(model, "")``, or ``("", why not)``, in words. The model is the one
     the dream's job would run (``codex_model``, else its memory's own when
     that isn't Claude: ``life.codex_mind``, without this shell's
-    MNEMOS_HOUR_MODEL, which the job doesn't have). Codex is found here the
+    MNEMOS_HOUR_MODEL, which the job doesn't have, and without a model kept
+    before, since ``codex_model`` is the choice being made). Codex is found here the
     way the job's blueprint finds it (``scheduler.find_codex``, with this
     shell's CODEX_HOME), whatever a plan happens to reschedule, and asked,
     reading only: its version, the model's cached catalog entry, and its
@@ -1678,7 +1679,7 @@ def _codex_ready(scope, codex_model: str) -> tuple[str, str]:
             model, _identity, why = life.codex_mind(path, {
                 "agent_id": scope.agent_id, "person_id": scope.person_id,
                 "project_scope": scope.project_scope,
-            }, model=codex_model or None, environ={})
+            }, model=codex_model or None, environ={}, kept=codex_model)
         if not model:
             return "", why
         config_dir = os.environ.get("CODEX_HOME") or None

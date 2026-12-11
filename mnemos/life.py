@@ -380,7 +380,7 @@ CODEX_NO_MODEL = (
 )
 
 
-def codex_mind(path, scope, *, model=None, environ=None) -> tuple[str, str, str]:
+def codex_mind(path, scope, *, model=None, environ=None, kept=None) -> tuple[str, str, str]:
     """Who a Codex dream is and what runs it: ``(engine, identity, "")``, or
     ``("", "", why)`` when there's no model to run it as.
 
@@ -393,7 +393,10 @@ def codex_mind(path, scope, *, model=None, environ=None) -> tuple[str, str, str]
     so a memory that is mostly Claude's, or one with nothing signed, needs
     one chosen. ``life.model`` (``mnemos hours model``) is Claude Code's and
     is never read here. The identity is who the dream is, as in
-    ``hour_mind``: the declared name for a mind that signs with it."""
+    ``hour_mind``: the declared name for a mind that signs with it.
+
+    ``kept`` stands in for the Codex model kept for the agent, for a check
+    made before a new choice is written (``""``: none will be kept)."""
     environ = os.environ if environ is None else environ
     from .interface.context_packet import resident_model
 
@@ -404,7 +407,7 @@ def codex_mind(path, scope, *, model=None, environ=None) -> tuple[str, str, str]
     finally:
         store.close()
     chosen = ((model or "").strip() or (environ.get("MNEMOS_HOUR_MODEL") or "").strip()
-              or state.hour_runner(scope["agent_id"])["model"])
+              or (state.hour_runner(scope["agent_id"])["model"] if kept is None else kept))
     if chosen:
         return chosen, name or chosen, ""
     own = introduced if name else resident

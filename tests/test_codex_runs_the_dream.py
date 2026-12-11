@@ -420,3 +420,27 @@ def test_switching_to_codex_with_only_mine_or_ours_on_finds_codex_itself(launchd
     assert {MINE, OURS, DREAM}.isdisjoint(launchd.loaded)
     assert state.hour_runner("nova") == {"runner": "codex", "model": "gpt-test"}
     assert ("isolation", str(clis[0] / "codex")) in clis[1]
+
+
+def test_auto_checks_the_model_the_dream_will_run_not_the_one_it_replaces(launchd, clis, capsys):
+    _store("gpt-5.5")
+    state.record_hour_runner("nova", "codex", "old-model")
+
+    assert _hours("runner", "codex", "--model", "auto") == 0
+
+    assert "Codex's model: gpt-5.5 (its memory's own)" in capsys.readouterr().out
+    assert ("model", "gpt-5.5") in clis[1]
+    assert ("model", "old-model") not in clis[1]
+
+
+@pytest.mark.parametrize("signed_as", ["", "claude-opus-5-5"])
+def test_auto_with_no_model_of_its_own_is_refused_in_words(launchd, clis, capsys, signed_as):
+    _store(signed_as)
+    state.record_hour_runner("nova", "codex", "old-model")
+
+    assert _hours("runner", "codex", "--model", "auto", "--write") == 1
+
+    said = capsys.readouterr().err
+    assert "The hours can't be switched to Codex yet" in said and "--model" in said
+    assert state.hour_runner("nova") == {"runner": "codex", "model": "old-model"}
+    assert not any(check == "model" for check, _ in clis[1])
