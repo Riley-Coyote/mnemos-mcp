@@ -158,6 +158,29 @@ From quippy-dev (#13), written on 0.6.7 and fitted to the hours as they are now.
   The record keeps the model asked for with `model_verified: false`, since Codex doesn't say
   which model served it.
 
+### Each memory remembers which project and chat it came from
+
+From quippy-dev (#14).
+
+- **Codex's chats keep their own handoffs.** Codex sends each memory call the chat it comes from
+  (`threadId`, and `sessionId`, which a chat shares with its subagents). Mnemos takes the chat as
+  the session the write belongs to, so two Codex chats working at once each get their own handoff
+  back first, as Claude Code sessions already did.
+- **Where an entry came from.** New memories, handoffs, journal entries and notes keep the project
+  and chat they were written in, when that's known: the chat from Codex, and the project it's
+  assigned to from Codex's own state on this machine, which the installed Codex hooks read
+  (`--codex-origin`; `mnemos hooks install codex --write` refreshes them). Recall and the waking
+  packet show it beside the entry. It is only a label: it never changes who can recall what or
+  the memory's scope, and the working directory never decides it. Entries from before have none,
+  and opening or editing one doesn't invent one; a chat moved to another project labels what's
+  written after.
+- **The store gains one column.** Schema 20 adds `origin_json` (empty by default) to four tables,
+  after the usual verified backup; the shared store upgrades the same way before its first write.
+  The maintenance code version is 27, so a session still running 0.7.0 keeps taking its own
+  writes but stops maintaining the store, and says to restart.
+- The light wake still answers an explicit `mnemos_context` query, and a hook reads its input
+  with `poll`, so a descriptor past 1024 no longer fails.
+
 ## 0.7.0 (2026-11-24)
 
 Quiet hours are off until you choose them, one at a time, and an hour goes online only if you
