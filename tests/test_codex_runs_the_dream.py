@@ -445,3 +445,35 @@ def test_auto_with_no_model_of_its_own_is_refused_in_words(launchd, clis, capsys
     assert "The hours can't be switched to Codex yet" in said and "--model" in said
     assert state.hour_runner("nova") == {"runner": "codex", "model": "old-model"}
     assert not any(check == "model" for check, _ in clis[1])
+
+
+@pytest.mark.parametrize("write", [[], ["--write"]])
+def test_the_runner_on_windows_says_plainly_the_hours_cant_run_here(clis, capsys, monkeypatch, write):
+    # Windows: no scheduler Mnemos can use, and no fcntl for the runner.
+    import sys
+
+    monkeypatch.setattr(scheduler, "detect_backend", lambda system=None: "unsupported")
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.delitem(sys.modules, "mnemos.life", raising=False)
+
+    assert _hours("runner", "codex", "--model", "gpt-test", *write) == 1
+
+    said = capsys.readouterr()
+    assert "no scheduler Mnemos can use" in said.err and "Traceback" not in said.err + said.out
+    assert not (state.hours_dir("nova") / state.CHOICE_FILE).exists()
+    assert _hours("on", "dream", *write) == 1
+    assert "no scheduler Mnemos can use" in capsys.readouterr().err
+
+
+def test_the_codex_check_without_the_runner_says_so(clis, monkeypatch):
+    import sys
+
+    from mnemos import cli
+
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.delitem(sys.modules, "mnemos.life", raising=False)
+    monkeypatch.delattr(sys.modules["mnemos"], "life", raising=False)
+    scope = cli._cli_scope(cli.argparse.Namespace(db_path=None, agent_id="nova", person_id="riley",
+                                                  project_scope="demo"))
+    model, why = cli._codex_ready(scope, "gpt-test")
+    assert model == "" and "can't run on this system" in why and "macOS and Linux" in why

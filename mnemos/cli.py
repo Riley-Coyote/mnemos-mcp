@@ -1665,9 +1665,12 @@ def _codex_ready(scope, codex_model: str) -> tuple[str, str]:
     reading only: its version, the model's cached catalog entry, and its
     managed policy (``codex_dream``). Nothing is run with a model and
     nothing is written."""
-    from . import codex_dream, life
     from .setup import scheduler
 
+    try:
+        from . import codex_dream, life
+    except ImportError as exc:  # the runner locks with fcntl, which Windows lacks
+        return "", f"the quiet hours can't run on this system ({exc}); they run on macOS and Linux."
     command = scheduler.find_codex()
     if not command:
         return "", f"{_NO_CODEX}."
@@ -2529,6 +2532,9 @@ def _hours_set_runner(args: argparse.Namespace, *, write: bool) -> int:
             wanted = ""
         elif clean_model_id(wanted) != wanted or not wanted:
             return _refuse(f"{args.model!r} isn't a model id (one like gpt-5.5), or auto.")
+    if scheduler.detect_backend() == "unsupported":
+        # As `mnemos hours on` says it: nothing here can run them.
+        return _refuse(_NO_SCHEDULER)
     scope = _cli_scope(args)
     kept = _state.hour_runner(scope.agent_id)
     codex_model = (kept["model"] if wanted is None else wanted) if runner == "codex" else None
