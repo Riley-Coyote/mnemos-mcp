@@ -236,7 +236,8 @@ def test_claude_codes_quiet_hours_go_with_it_and_nothing_else_does(setup_done, o
     claude_code = _scheduled(os_scheduler, own)
     other = _scheduled(os_scheduler, "nova")
 
-    # Codex has no hours of its own: taking it out leaves every job.
+    # Codex runs none of this memory's hours (Claude Code runs them): taking it out
+    # leaves every job.
     assert cli.main(["uninstall", "codex", "--write"]) == 0
     assert all(p.exists() for p in [*claude_code["hours"], *claude_code["upkeep"], *other["hours"]])
     capsys.readouterr()
@@ -255,6 +256,44 @@ def test_claude_codes_quiet_hours_go_with_it_and_nothing_else_does(setup_done, o
     # The memory's upkeep stays (another agent may open it), and so do another memory's hours.
     assert all(p.exists() for p in [*claude_code["upkeep"], *other["upkeep"], *other["hours"]])
     assert "Upkeep for that memory stays scheduled" in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake claude and codex are shell scripts")
+def test_a_dream_codex_runs_goes_with_codex_and_stays_with_claude_code(setup_done, os_scheduler,
+                                                                       monkeypatch, capsys):
+    # When a memory's hours run through Codex, its dream starts Codex on the person's
+    # account: it is Codex's, not Claude Code's. Claude Code's hooks and Codex's both
+    # name no memory here, so both open the default one.
+    from mnemos.setup import scheduler, state
+    from mnemos.simple_scope import resolve_scope
+
+    monkeypatch.setattr(scheduler, "detect_backend", lambda system=None: "launchd")
+    own = resolve_scope().agent_id
+    jobs = _scheduled(os_scheduler, own)
+    dream = next(p for p in jobs["hours"] if p.stem.endswith("hour-dream"))
+    claudes = [p for p in jobs["hours"] if p != dream]
+    state.record_hour_runner(own, "codex", "gpt-test")
+
+    assert cli.main(["uninstall", "claude-code", "--write"]) == 0
+    said = capsys.readouterr().out
+    assert f"Claude Code: its quiet hours for {own} (its own hour, our hour) removed" in said
+    assert not any(p.exists() for p in claudes)
+    assert dream.exists(), "the dream runs Codex, not Claude Code"
+
+    assert cli.main(["uninstall", "codex"]) == 0
+    assert f"Codex: its quiet hours for {own} (the dream) in this machine's scheduler" in (
+        capsys.readouterr().out)
+    assert dream.exists(), "a preview takes nothing off"
+
+    os_scheduler.calls.clear()
+    assert cli.main(["uninstall", "codex", "--write"]) == 0
+    said = capsys.readouterr().out
+    assert f"Codex: its quiet hours for {own} (the dream) removed from this machine's scheduler" in said
+    assert not dream.exists()
+    assert [c[2] for c in os_scheduler.calls] == [dream.stem]
+    # The memory's upkeep stays, and so does who runs its hours.
+    assert all(p.exists() for p in jobs["upkeep"])
+    assert state.hour_runner(own) == {"runner": "codex", "model": "gpt-test"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake claude and codex are shell scripts")

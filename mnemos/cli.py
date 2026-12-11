@@ -5817,29 +5817,37 @@ def _hours_taken_out(*, write: bool, keys: tuple[str, ...] = ("hermes", "opencla
     return done, problems
 
 
-def _claude_code_hours_out(agent_id: str, *, write: bool) -> tuple[list[str], list[str]]:
-    """Claude Code's quiet hours: the hour jobs ``mnemos hours`` scheduled on this
-    machine for the memory Claude Code opens. They start Claude Code, on the person's
-    plan or endpoint, so they go with it. Only those three: the memory's upkeep stays,
-    since another agent may open it, and so does what's kept of the hours (their times,
-    the person's answer), so connecting again finds them as they were."""
+def _hours_it_runs_out(key: str, agent_id: str, *, write: bool) -> tuple[list[str], list[str]]:
+    """The quiet hours an agent runs: the hour jobs ``mnemos hours`` scheduled on this
+    machine for the memory it opens, which start it, on the person's plan or account, so
+    they go with it. Claude Code runs all three, except a dream the memory's hours run
+    through Codex (``state.hour_runner``); Codex runs only that dream. Only those jobs: the
+    memory's upkeep stays, since another agent may open it, and so does what's kept of the
+    hours (their times, the person's answer, who runs them), so connecting again finds them
+    as they were."""
     from .setup import scheduler
 
+    name = RUNNER_NAMES[key]
+    codex_dreams = _state.hour_runner(agent_id)["runner"] == "codex"
+    if key == "codex" and not codex_dreams:
+        return [], []
     backend = scheduler.detect_backend()
     if backend == "unsupported":
         return [], []
     blueprint = scheduler.plan(agent_id=agent_id, mnemos_command="mnemos", has_model=False, backend=backend)
+    theirs = [entry for entry in blueprint["hours"]
+              if (entry["job"].name == "hour-dream" and codex_dreams) == (key == "codex")]
     crontab = _read_crontab_safe() if backend == "crontab" else ""
-    found = scheduler.installed(blueprint, list(blueprint["hours"]), crontab)
+    found = scheduler.installed(blueprint, theirs, crontab)
     if not found:
         return [], []
     if write:
         try:
             _take_hours_off(blueprint, found)
         except (OSError, RuntimeError) as exc:
-            return [], [f"Claude Code: its quiet hours couldn't be taken off the scheduler: {exc}"]
+            return [], [f"{name}: its quiet hours couldn't be taken off the scheduler: {exc}"]
     names = ", ".join(HOUR_NAMES[entry["job"].name.removeprefix("hour-")] for entry in found)
-    return [f"Claude Code: its quiet hours for {agent_id} ({names}) "
+    return [f"{name}: its quiet hours for {agent_id} ({names}) "
             f"{'removed from' if write else 'in'} this machine's scheduler"], []
 
 
@@ -5849,12 +5857,13 @@ _UNINSTALL_AGENTS = ("claude-code", "claude-desktop", "codex", "gemini", "grok",
 
 def _take_mnemos_out_of(key: str, name: str, *, write: bool,
                         hermes_homes: list[Path] | None = None,
-                        claude_code_hours: str | None = None) -> tuple[list[str], list[str]]:
+                        hours_of: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """Take Mnemos out of one agent: its hooks, its own server, and what else connect put
     there for it. Nothing of any other agent's is touched; Grok's borrowed server and the
     Claude Code hooks Grok also runs are Claude Code's, so they stay with it.
-    ``claude_code_hours`` is the memory whose quiet hours are Claude Code's (they run
-    Claude Code), taken out with it; None leaves them to the caller."""
+    ``hours_of`` names, for Claude Code and Codex, the memory whose quiet hours that
+    agent runs, taken out with it (``_hours_it_runs_out``); one not named is left to the
+    caller."""
     from .setup import connect as _connect
     from .setup import harnesses as _harnesses
 
@@ -5918,8 +5927,8 @@ def _take_mnemos_out_of(key: str, name: str, *, write: bool,
         said, trouble = _hours_taken_out(write=write, keys=(key,), hermes_homes=hermes_homes)
         done.extend(said)
         problems.extend(trouble)
-    if key == "claude-code" and claude_code_hours:
-        said, trouble = _claude_code_hours_out(claude_code_hours, write=write)
+    if (hours_of or {}).get(key):
+        said, trouble = _hours_it_runs_out(key, hours_of[key], write=write)
         done.extend(said)
         problems.extend(trouble)
     return done, problems
@@ -5991,24 +6000,26 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
                 else:
                     os.environ["HERMES_HOME"] = home_was
 
-    # Claude Code's quiet hours are its memory's hour jobs: they run Claude Code. With
-    # --all, the scope's own go with its upkeep below; Claude Code's go here when its
-    # memory is another.
-    claude_code_hours = None
-    if key in (None, "claude-code"):
+    # The quiet hours Claude Code and Codex run are their memory's hour jobs: they start
+    # them. With --all, the scope's own go with its upkeep below; each agent's go here
+    # when its memory is another.
+    hours_of: dict[str, str] = {}
+    for runner in ("claude-code", "codex"):
+        if key not in (None, runner):
+            continue
         from .simple_scope import resolve_scope
 
-        found = kept if key else _connect.existing_scope(_harnesses.get("claude-code"))
+        found = kept if key else _connect.existing_scope(_harnesses.get(runner))
         memory = (resolve_scope(agent_id=found[0], db_path=found[1]) if found and any(found)
                   else _cli_scope(args))
         if key or memory.agent_id != _cli_scope(args).agent_id:
-            claude_code_hours = memory.agent_id
+            hours_of[runner] = memory.agent_id
 
     done: list[str] = []
     problems: list[str] = []
     for each in (key,) if key else _UNINSTALL_AGENTS:
         said, trouble = _take_mnemos_out_of(each, args.name, write=write, hermes_homes=hermes_homes,
-                                            claude_code_hours=claude_code_hours)
+                                            hours_of=hours_of)
         done.extend(said)
         problems.extend(trouble)
 
