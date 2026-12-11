@@ -19,6 +19,17 @@ if argv == ["--version"]:
         else "codex-cli 0.167.0"
     )
     sys.exit(0)
+if argv == ["features", "list"]:
+    if os.environ.get("FAKE_CODEX_SCENARIO") == "nofeatures":
+        sys.exit(2)
+    # Like Codex: every feature it knows, its stage and whether it's on. This
+    # one is older than the newest, and has no sleep tool.
+    from mnemos.codex_dream import HOST_TOOL_FEATURES
+
+    for name in [*HOST_TOOL_FEATURES, "fast_mode"]:
+        if name != "sleep_tool":
+            print(f"{name:<40} stable             true")
+    sys.exit(0)
 if argv == ["app-server"]:
     for line in sys.stdin:
         request = json.loads(line)
@@ -41,6 +52,10 @@ for i, arg in enumerate(argv):
     if arg == "-c":
         key, _, value = argv[i + 1].partition("=")
         settings[key] = value
+        # Like Codex, a feature it doesn't know ends the run before it starts.
+        if key == "features.sleep_tool":
+            print(f"Error: unknown configuration field `{key}` for -c/--config.", file=sys.stderr)
+            sys.exit(1)
 args, _ = json.JSONDecoder().raw_decode(
     settings["mcp_servers"].split('"args" = ', 1)[1]
 )
@@ -111,6 +126,10 @@ if scenario == "forbidden":
             "item": {"type": "command_execution", "command": "false"},
         }
     )
+    time.sleep(60)
+elif scenario == "unknown_item":
+    # Something no memory-only dream emits, of a kind the guard never named.
+    emit({"type": "item.started", "item": {"type": "computer_use"}})
     time.sleep(60)
 elif scenario in ("failed", "failed_exit", "failed_exit_stderr"):
     emit({"type": "turn.failed", "error": {"message": "rate limited"}})

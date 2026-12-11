@@ -471,3 +471,72 @@ def test_a_dream_past_the_token_ceiling_says_codex_couldnt_be_stopped_there(read
         "Went past the token ceiling (10): Codex reports tokens only when its turn ends."
     )
     assert len(record["journal_ids"]) == 1
+
+
+# What a real Codex 0.176 dream emitted, run against a local fixture provider
+# (the native test above): its events, its memory call, its closing words.
+REAL_DREAM = [
+    {"type": "thread.started", "thread_id": "t"},
+    {"type": "turn.started"},
+    {"type": "item.started", "item": {"type": "mcp_tool_call", "server": "mnemos", "tool": "mnemos_journal"}},
+    {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "mnemos", "tool": "mnemos_journal"}},
+    {"type": "item.updated", "item": {"type": "reasoning", "text": "..."}},
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}},
+    {"type": "item.completed", "item": {"type": "error", "message": "a notice"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 10}},
+]
+
+
+def test_the_guard_lets_a_memory_only_dream_through():
+    events = codex_dream.Events()
+    for event in REAL_DREAM:
+        events.accept(event)
+    assert events.forbidden == ""
+
+
+@pytest.mark.parametrize("event", [
+    *({"type": "item.started", "item": {"type": kind}} for kind in (
+        "image_generation", "collab_tool_call", "dynamic_tool_call", "computer_use",
+        "todo_list", "command_execution", "file_change", "web_search", "request_user_input",
+    )),
+    {"type": "item.started", "item": {}},
+    {"type": "item.started", "item": {"type": ["agent_message"]}},
+    {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "other", "tool": "mnemos_recall"}},
+    {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "mnemos", "tool": "mnemos_note"}},
+    {"type": "exec_approval_request"},
+    {"type": {"not": "a name"}},
+    {},
+])
+def test_the_guard_stops_anything_it_doesnt_know(event):
+    events = codex_dream.Events()
+    events.accept({"type": "thread.started", "thread_id": "t"})
+    events.accept(event)
+    assert events.forbidden
+
+
+def test_a_dream_that_does_something_unknown_is_stopped_and_discarded(ready, monkeypatch):
+    db, _ = ready
+    monkeypatch.setenv("FAKE_CODEX_SCENARIO", "unknown_item")
+    record = run(db, max_seconds=30)
+    assert record["status"] == "failed"
+    assert record["reason"] == "Codex attempted a non-memory action: computer_use."
+    assert record["discarded_ids"]
+
+
+def test_every_host_tool_feature_this_codex_knows_is_turned_off(ready):
+    # The fake knows every one but the sleep tool, and like Codex refuses a
+    # feature it doesn't know: the dream runs, with all it knows off.
+    db, home = ready
+    record = run(db)
+    assert record["status"] == "done", record
+    argv = json.loads((home / "fake.json").read_text())["argv"]
+    off = {arg.split("=")[0][len("features."):] for arg in argv if arg.startswith("features.")}
+    assert off == set(codex_dream.HOST_TOOL_FEATURES) - {"sleep_tool"}
+    assert {"computer_use", "browser_use", "image_generation", "unified_exec"} <= off
+
+
+def test_a_codex_that_cant_list_its_features_never_dreams(ready, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_SCENARIO", "nofeatures")
+    record = run(ready[0])
+    assert record["status"] == "failed" and "couldn't list its features" in record["reason"]
+    assert not (ready[1] / "fake.json").exists()

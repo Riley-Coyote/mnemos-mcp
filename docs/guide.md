@@ -909,11 +909,13 @@ one chosen. `mnemos hours model` is Claude Code's, and Codex never reads it.
 The dream is walled in by Codex's own flags (`--ignore-user-config`,
 `--ignore-rules`, `--sandbox read-only`, `--ephemeral`) and a model catalog made
 from Codex's own entry for the model, which keeps its instructions and takes out
-the shell and patch tools; every host tool feature is off, and its one MCP
+the shell and patch tools; every host tool feature the installed Codex knows
+is off (`codex features list`), and its one MCP
 server is Mnemos, scoped to this memory, with only the dream's memory tools
 enabled and shared memory off. It wakes light, as Claude Code's dream does. If
 it does anything but use its memory's tools, it is stopped and what it wrote is
-discarded. Codex reports tokens only when its turn ends, so the token ceiling
+discarded: anything Codex reports beyond its words, its reasoning, a notice and
+its memory's tool calls counts, including what a newer Codex adds. Codex reports tokens only when its turn ends, so the token ceiling
 can't stop a Codex dream: one that goes past it says so in its record, and the
 time limit is its bound, stopping Codex and everything it started.
 Codex's events don't say which model served the run, so its record keeps the

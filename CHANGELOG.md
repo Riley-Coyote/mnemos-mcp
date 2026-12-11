@@ -131,10 +131,12 @@ From quippy-dev (#13), written on 0.6.7 and fitted to the hours as they are now.
 - **Codex can run an agent's dream.** Until now Mnemos ran quiet hours only through Claude Code,
   because no other agent's flags were shown to wall a run in. `codex exec` now can be, for the
   dream: none of the person's Codex config, rules or hooks, read-only and ephemeral, every host
-  tool feature off, a model catalog made from Codex's own entry that keeps the model's
+  tool feature the installed Codex knows off (computer and browser use and image generation
+  among them), a model catalog made from Codex's own entry that keeps the model's
   instructions and takes out its shell and patch tools, and one MCP server, Mnemos, scoped to the
   memory, with only the dream's memory tools and shared memory off. A dream that does anything
-  else is stopped and what it wrote discarded. It runs on the person's Codex account, so what
+  else, anything Codex reports beyond its words, reasoning and memory calls, is stopped and
+  what it wrote discarded. It runs on the person's Codex account, so what
   the agent thinks over in it goes to OpenAI. It needs Codex 0.167 or newer.
 - **Chosen per agent.** `mnemos hours runner codex [--model ID] --write` keeps it in the agent's
   `choice.json`, and `mnemos hours runner claude-code --write` goes back; without `--write` it

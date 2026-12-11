@@ -177,8 +177,9 @@ the dream: `codex exec`, on your Codex account, so what goes to Anthropic above
 goes to OpenAI instead, for the dream: its prompt, its wake, and whatever it
 recalls. It reaches nothing but its memory. It runs with none of your Codex
 config, rules or hooks (`--ignore-user-config`, `--ignore-rules`), read-only
-and ephemeral, with every host tool feature off (shell, images, apps, plugins,
-hooks, other agents, the web), and with a model catalog made from Codex's own
+and ephemeral, with every host tool feature the installed Codex knows off
+(shell, computer and browser use, images and image generation, apps, plugins,
+hooks, other agents, the web, the sleep tool), and with a model catalog made from Codex's own
 entry for the model, which keeps its instructions and takes out the shell and
 patch tools. Its one MCP server is Mnemos, required, scoped to this memory, with
 only the dream's memory tools enabled and shared memory off; earlier MCP
@@ -190,7 +191,9 @@ newer, and a managed policy that doesn't require a tool, hook or model catalog
 the dream turns off; otherwise nothing runs and nothing changes. MCP servers
 registered at the system level can still be inherited. If the dream does
 anything but use its memory's tools, it is stopped, and what it wrote is
-discarded. Codex reports tokens only when its turn ends, counting uncached input
+discarded: anything Codex reports that a memory-only dream doesn't (its words,
+its reasoning, a notice, a call to its memory's tools) counts, including what a
+newer Codex adds. Codex reports tokens only when its turn ends, counting uncached input
 and output, so the token ceiling can't stop a Codex dream: one that goes past it
 says so in its record, and the time limit is its bound, stopping Codex and
 everything it started. Its record keeps the model asked for with

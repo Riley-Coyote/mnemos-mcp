@@ -14,25 +14,65 @@ import threading
 
 logger = logging.getLogger(__name__)
 
-DISABLED_FEATURES = (
-    "shell_tool",
-    "view_image",
+# Every Codex feature that gives the model a tool on the host or a way out of
+# its memory, as Codex names them (`codex features list`; 0.176 has all of
+# these, and turns several on by default: computer and browser use, image
+# generation, the sleep tool). A dream turns off each one the installed Codex
+# knows: Codex refuses a feature name it doesn't know, so one an older Codex
+# lacks is left out. Unified exec stays listed though 0.176 keeps it on: the
+# dream's model catalog takes the shell away (``model_catalog``), and the
+# event guard stops anything that isn't the memory's own (``Events``).
+HOST_TOOL_FEATURES = (
     "apps",
-    "plugins",
+    "artifact",
+    "auth_elicitation",
+    "browser_annotation_api",
+    "browser_use",
+    "browser_use_external",
+    "browser_use_full_cdp_access",
+    "code_mode",
+    "code_mode_host",
+    "code_mode_only",
+    "computer_use",
+    "current_time_reminder",
+    "default_mode_request_user_input",
+    "exec_permission_approvals",
+    "goals",
     "hooks",
+    "image_generation",
+    "in_app_browser",
+    "in_app_local_automation",
+    "js_repl",
+    "memories",
     "multi_agent",
     "multi_agent_v2",
-    "js_repl",
-    "code_mode",
-    "code_mode_only",
-    "in_app_browser",
-    "memories",
-    "goals",
+    "plugins",
+    "remote_plugin",
     "request_permissions_tool",
-    "exec_permission_approvals",
-    "default_mode_request_user_input",
-    "current_time_reminder",
+    "send_message_to_user_async",
+    "shell_snapshot",
+    "shell_tool",
+    "skill_mcp_dependency_install",
+    "sleep_tool",
+    "standalone_web_search",
+    "tool_call_mcp_elicitation",
+    "tool_suggest",
+    "unified_exec",
+    "unified_exec_tty",
+    "view_image",
+    "workspace_dependencies",
 )
+
+# What a memory-only dream emits, and nothing else (``Events``): the run's own
+# events, and as items its words, its reasoning, a non-fatal error notice,
+# and calls to its memory's own tools. Any other event or item, a shell, a
+# file change, the web, an image, a request for input, or something a newer
+# Codex adds, stops the dream.
+DREAM_EVENTS = frozenset({
+    "thread.started", "turn.started", "turn.completed", "turn.failed",
+    "item.started", "item.updated", "item.completed", "error",
+})
+DREAM_ITEMS = frozenset({"agent_message", "reasoning", "error", "mcp_tool_call"})
 
 
 def environment(source: dict) -> dict:
@@ -44,8 +84,10 @@ def environment(source: dict) -> dict:
     }
 
 
-def isolation(binary: str, config_dir: str | None = None) -> None:
-    """Read native configuration before running, honoring managed restrictions.
+def isolation(binary: str, config_dir: str | None = None) -> tuple[str, ...]:
+    """Read native configuration before running, honoring managed restrictions,
+    and return the host-tool features to turn off: each of
+    ``HOST_TOOL_FEATURES`` this Codex knows.
 
     Ignoring user config does not remove managed requirements. Ask Codex
     itself, so Python needs no second TOML parser.
@@ -61,6 +103,16 @@ def isolation(binary: str, config_dir: str | None = None) -> None:
         raise ValueError(
             "Codex dreams require Codex CLI 0.167.0 or newer; no dream was launched."
         )
+    listed = subprocess.run(
+        [binary, "features", "list"], capture_output=True, text=True, env=env, timeout=15
+    )
+    known = {line.split()[0] for line in listed.stdout.splitlines() if line.split()}
+    if listed.returncode or not known:
+        raise ValueError(
+            "Codex couldn't list its features, so the dream's tools can't be turned off; "
+            "no dream was launched."
+        )
+    off = tuple(name for name in HOST_TOOL_FEATURES if name in known)
     with subprocess.Popen(
         [binary, "app-server"],
         stdin=subprocess.PIPE,
@@ -117,7 +169,7 @@ def isolation(binary: str, config_dir: str | None = None) -> None:
             )
             required = requirements.get("featureRequirements") or {}
             conflicts = [
-                name for name in DISABLED_FEATURES if required.get(name) is True
+                name for name in off if required.get(name) is True
             ]
             if (
                 conflicts
@@ -146,6 +198,7 @@ def isolation(binary: str, config_dir: str | None = None) -> None:
                 pass
             proc.wait()
             reader.join(timeout=2)
+    return off
 
 
 DREAM_TOOLS = (
@@ -225,9 +278,8 @@ def command(
         "model_catalog_json": str(folder / "model-catalog.json"),
         "skills.include_instructions": False,
     }
-    for feature in DISABLED_FEATURES:
+    for feature in isolation(binary, config_dir):
         settings[f"features.{feature}"] = False
-    isolation(binary, config_dir)
     server = mcp["mcpServers"]["mnemos"]
     scoped = {key: server[key] for key in ("command", "args", "env")}
     scoped.update(enabled=True, required=True, enabled_tools=list(DREAM_TOOLS))
@@ -257,21 +309,24 @@ class Events:
         self.forbidden = ""
 
     def accept(self, event: dict) -> dict | None:
-        """Return an accounting event, failing closed on a non-memory action."""
+        """Return an accounting event, failing closed: any event or item a
+        memory-only dream doesn't emit (``DREAM_EVENTS``, ``DREAM_ITEMS``),
+        and any tool call but its memory's own, is ``forbidden``."""
         kind = event.get("type")
+        if not isinstance(kind, str) or kind not in DREAM_EVENTS:
+            self.forbidden = f"event {kind!r}"
+            return None
         if kind == "thread.started":
             self.session_id = event.get("thread_id", "")
-        if kind in ("item.started", "item.completed"):
-            item = event.get("item") or {}
-            action = item.get("type")
-            if action in ("command_execution", "file_change", "web_search") or (
-                action == "mcp_tool_call"
-                and (
-                    item.get("server") != "mnemos"
-                    or item.get("tool") not in DREAM_TOOLS
-                )
+        if kind.startswith("item."):
+            item = event.get("item")
+            action = item.get("type") if isinstance(item, dict) else None
+            if not isinstance(action, str) or action not in DREAM_ITEMS:
+                self.forbidden = str(action or "an item with no type")
+            elif action == "mcp_tool_call" and (
+                item.get("server") != "mnemos" or item.get("tool") not in DREAM_TOOLS
             ):
-                self.forbidden = str(action)
+                self.forbidden = f"mcp_tool_call {item.get('server')}/{item.get('tool')}"
         if kind in ("turn.failed", "error"):
             error = event.get("error") or event
             return {

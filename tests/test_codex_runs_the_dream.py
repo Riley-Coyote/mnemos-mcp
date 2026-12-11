@@ -66,6 +66,7 @@ def clis(tmp_path, monkeypatch):
 
     def isolation(command, config_dir=None):
         checked.append(("isolation", command))
+        return codex_dream.HOST_TOOL_FEATURES
 
     monkeypatch.setattr(codex_dream, "model_catalog", catalog)
     monkeypatch.setattr(codex_dream, "isolation", isolation)
