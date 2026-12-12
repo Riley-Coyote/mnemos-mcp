@@ -124,6 +124,9 @@ RHYME_NEW_LOOKED_AT = 12
 SECRET_PATHS = (
     ".ssh", ".aws", ".gnupg", ".codex", ".config", ".netrc", ".claude.json",
     ".claude/.credentials.json", ".claude-2/.claude.json", "Library/Keychains",
+    # Where an endpoint's key is kept (``state.endpoint_env``): the hour is
+    # given it, and its shell never is, so nor may it read it from there.
+    ".claude/settings.json", ".claude/settings.local.json",
 )
 # The Claude Code settings an hour would load from its studio, which is its
 # working folder (``--setting-sources project``; the local ones too, were they
@@ -970,10 +973,13 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
     account = scheduler.account_home()
     if os.path.normpath(account) != os.path.normpath(homes[0]):
         homes.append(account)
-    for name in SECRET_PATHS:
-        for home in homes:
-            path = home / name
-            deny.extend([f"Read(/{path})", f"Read(/{path}/**)"])
+    secrets = [home / name for name in SECRET_PATHS for home in homes]
+    # And the settings of the Claude login the hours use, when it isn't
+    # ~/.claude: the endpoint's key may be kept there too.
+    login = state.claude_code_user_settings(config_dir, environ)
+    secrets.extend(path for path in (login, login.with_name("settings.local.json")) if path not in secrets)
+    for path in secrets:
+        deny.extend([f"Read(/{path})", f"Read(/{path}/**)"])
     deny.extend(["Read(//**/.env)", "Read(//**/.env.*)"])
     if kind == "mine":
         deny.extend(BASH_DENY)
@@ -1050,6 +1056,11 @@ def _web_used(blocks, web, seen) -> None:
 # The plan a gateway serves a model on, which it may leave off the name it
 # reports the model by (``_same_model``).
 _GATEWAY_PLANS = ("-subscription",)
+# Claude Code's short names for one family of Claude's models, and for none
+# in particular (``_same_model``; ``state.is_claude`` knows them all).
+_CLAUDE_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+_CLAUDE_ANY = ("opusplan", "best", "default")
+_CONTEXT_ASKED = re.compile(r"\[[^\[\]]*\]$")
 
 
 def _provider_and_name(model: str) -> tuple[str, str]:
@@ -1076,6 +1087,19 @@ def _same_model(configured: str, seen: str) -> bool:
     ``deepseek-v4`` and ``deepseek-v3`` alike."""
     if configured == seen:
         return True
+    # ``claude-opus-5-5[1m]`` asks for a longer context, and reports itself
+    # without it: the same model.
+    configured, seen = _CONTEXT_ASKED.sub("", configured.strip()), _CONTEXT_ASKED.sub("", seen.strip())
+    if configured == seen:
+        return True
+    # Claude Code's own names for its models, which it reports by their ids:
+    # ``opus`` runs as ``claude-opus-5-5``. A name for no one model (``best``,
+    # ``default``, ``opusplan``) takes any of Claude's.
+    alias = configured.lower()
+    if alias in _CLAUDE_FAMILIES:
+        return _provider_and_name(seen)[1].startswith(f"claude-{alias}-")
+    if alias in _CLAUDE_ANY:
+        return state.is_claude(seen)
     (ours, name), (theirs, reported) = _provider_and_name(configured), _provider_and_name(seen)
     return bool(name) and name == reported and (not ours or not theirs or ours == theirs)
 

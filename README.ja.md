@@ -173,7 +173,9 @@ mnemos hours
 
 ## アンインストール
 
-`mnemos uninstall` は、削除するものを提示し、`mnemos uninstall --write` がそれを削除します：そのフック、Claude Code、Codex、Claude Desktop 用のサーバーエントリ、そしてスケジュールされたジョブです。記憶は `~/.mnemos` に残ります。それらはエージェントのものなので、削除はあなたに委ねられます。
+`mnemos uninstall` は、各エージェントから削除するものを提示します。`mnemos uninstall codex --write` はその1つのエージェントだけから Mnemos を外し（フックとサーバー）、他のエージェントはそのまま残します。`mnemos uninstall --all --write` はすべてのエージェント（Claude Code、Claude Desktop、Codex、Gemini CLI、Grok、OpenClaw、すべての Hermes プロファイル）から一度に外し、スケジュールされたジョブも外します。記憶は `~/.mnemos` に残ります。それらはエージェントのものなので、削除はあなたに委ねられます。
+
+別のエージェントの記憶を使っているエージェントに専用の記憶を持たせるには：`mnemos uninstall <agent> --write` を実行してから、`mnemos connect <agent> --write` を実行します。
 
 ## コントリビューション
 

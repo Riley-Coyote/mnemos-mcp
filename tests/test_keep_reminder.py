@@ -119,6 +119,31 @@ class TestItAsksOnce:
 
 
 class TestNothingWhenItShouldnt:
+    def test_no_one_is_there(self, home, tmp_path, monkeypatch, capsys):
+        """A scripted run (`claude -p`, where Claude Code sets
+        CLAUDE_CODE_SESSION_ATTENDED=0) would take the reminder's turn for its
+        answer. Asking nothing there spends nothing: a session someone is
+        there for still asks."""
+        _store(home)
+        transcript = _transcript(tmp_path / "t.jsonl")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "0")
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+        assert _run(_payload(transcript), monkeypatch, capsys) == ""
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
+        assert _reminder(_run(_payload(transcript), monkeypatch, capsys))
+
+    @pytest.mark.parametrize("entrypoint, asks", [
+        ("sdk-cli", False), ("sdk-py", False), ("sdk-ts", False),
+        ("cli", True), ("claude-desktop", True), ("", True),
+    ])
+    def test_where_claude_code_doesnt_say(self, entrypoint, asks, home, tmp_path, monkeypatch, capsys):
+        """A Claude Code that doesn't set CLAUDE_CODE_SESSION_ATTENDED: an SDK
+        entrypoint means a program is driving it."""
+        _store(home)
+        transcript = _transcript(tmp_path / "t.jsonl")
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+        out = _run(_payload(transcript), monkeypatch, capsys)
+        assert bool(out) is asks
     def test_a_short_session(self, home, tmp_path, monkeypatch, capsys):
         _store(home)
         transcript = _transcript(tmp_path / "t.jsonl", tools=3, person=2)

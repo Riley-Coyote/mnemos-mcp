@@ -55,7 +55,9 @@ plugin pinned at 0.7.0 keeps `<0.8`, so Hermes installs 0.8.0 only once its cata
   Code's settings (`env` in `~/.claude/settings.json`) never reached it. The hour's Claude Code
   is now given the endpoint, its key and its model names from there (or from the environment),
   and nothing else from that file. The key is unset before every command the hour's shell runs,
-  and written into none of the hour's files or its record. Anthropic's own API address, which the
+  and written into none of the hour's files or its record, and the hour can't read the settings
+  it came from (`~/.claude/settings.json`, its local twin, or the hours' own Claude login's).
+  Anthropic's own API address, which the
   Claude desktop app sets in its sessions, isn't taken for an endpoint of the person's own.
 - **A named mind is itself in its hours.** Its hour runs the model it last introduced itself
   with, signs with its name, wakes as itself, and is handed the questions kept for its model.
@@ -78,7 +80,8 @@ plugin pinned at 0.7.0 keeps `<0.8`, so Hermes installs 0.8.0 only once its cata
   (`ollama-cloud/deepseek-v4.1-flash-subscription`). The guard compared them exactly, stopped
   the hour and set aside all it wrote. Names now match once a provider path, a trailing
   `-subscription` and case are set aside; a different model, or another provider's, is still
-  refused.
+  refused. Claude Code's own names (`opus`, `sonnet`) match the id it reports for them, and so
+  does an id with a longer context asked for (`claude-opus-5-5[1m]`).
 - **The hour's memory server knows who signs.** The hour's `mcp.json` gave its server only the
   hour's id, and an MCP client starts a server with little else, so `MNEMOS_AGENT_MODEL` never
   reached it and the hour's writes were signed by whatever else resolved. It now also carries
@@ -119,7 +122,9 @@ plugin pinned at 0.7.0 keeps `<0.8`, so Hermes installs 0.8.0 only once its cata
 - **The keep reminder.** The hooks only ever brought memory in; nothing reminded an agent to keep
   anything, and a busy session could end with nothing kept. A new Stop hook, `mnemos hook stop`,
   asks once per session when the session did real work (10 tool calls, or 6 of the person's
-  messages) and kept nothing, and says that nothing is a fine answer. Claude Code only.
+  messages) and kept nothing, and says that nothing is a fine answer. Only when someone is there:
+  a scripted `claude -p`, or an app driving Claude Code, is never asked, since the reminder's turn
+  would become its answer. Claude Code only.
   `hooks install` and `connect` add it; `--no-stop` leaves it out. **Existing installs** get it
   by running `mnemos connect claude-code --write` again.
 - **Journal by day.** Recall finds journal entries by match, sharing its rows with memories, so

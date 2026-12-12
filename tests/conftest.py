@@ -121,6 +121,9 @@ def _isolate_mnemos_env(monkeypatch, tmp_path_factory):
         # session's answerer: a test run inside a session would otherwise
         # look for that session's server.
         "CLAUDE_PID",
+        # Whether someone is there for the session (the keep reminder asks
+        # only then): a suite run from `claude -p` would otherwise hear none.
+        "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT",
         # The marks of an agent's own shell: `mnemos remember` keeps the
         # agent's words under them and the person's words without them, so a
         # suite run from Claude Code would take the agent's path everywhere

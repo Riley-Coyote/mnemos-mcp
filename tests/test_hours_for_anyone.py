@@ -396,8 +396,12 @@ def test_everything_an_hour_writes_stays_under_the_home_it_runs_with(tmp_path):
     assert account != host_home
     deny = json.loads((folder / 'settings.json').read_text())['permissions']['deny']
     secrets = [rule for rule in deny if rule.startswith('Read(/') and '**/.env' not in rule]
+    # Then the settings of the login it pays with, where an endpoint's key is kept.
+    login = host_home / '.claude-ghost'
     assert secrets == [f'Read(/{base / name}{tail})' for name in SECRET_PATHS
-                       for base in (host_home, account) for tail in ('', '/**')]
+                       for base in (host_home, account) for tail in ('', '/**')] + [
+        f'Read(/{login / name}{tail})' for name in ('settings.json', 'settings.local.json')
+        for tail in ('', '/**')]
 
 
 # ── 5. Nothing the agent writes configures Claude Code for its next hour ──

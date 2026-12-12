@@ -26,7 +26,9 @@ continues the turn on. "Nothing worth keeping" is a full answer. Once it has
 asked, or seen something kept, it is settled for the session, in the cue's
 per-session file (``SeenFile``'s ``keep``), and never asks again.
 
-It never asks while ``stop_hook_active`` (the turn is already continuing for
+It never asks in a session no one is attending (``attended``): a scripted
+``claude -p``, or an app driving Claude Code, would take the reminder's turn
+for its answer. Nor while ``stop_hook_active`` (the turn is already continuing for
 a Stop hook: Claude Code's own guard against a loop), nor while background
 work the turn is waiting on is still running. It never opens a store that isn't
 there, writes nothing to one, and any failure, or running out of time, is
@@ -79,6 +81,17 @@ REMINDER = (
 )
 
 
+def attended(env: Mapping[str, str]) -> bool:
+    """Whether someone is there for this session. Claude Code says so in
+    ``CLAUDE_CODE_SESSION_ATTENDED`` (``0`` for ``claude -p``); where it
+    doesn't, an SDK entrypoint (``sdk-cli``, ``sdk-py``, ...) means a program
+    is driving it."""
+    said = (env.get("CLAUDE_CODE_SESSION_ATTENDED") or "").strip()
+    if said:
+        return said != "0"
+    return not (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().startswith("sdk-")
+
+
 class _OutOfTime(Exception):
     pass
 
@@ -129,6 +142,8 @@ def _stop_hook(
         return ""
     if payload.get("stop_hook_active"):
         return ""  # already continuing for a Stop hook: never again in this turn
+    if not attended(env):
+        return ""
     # The thread that is stopping, as the session-start and prompt hooks name
     # it: a Codex subagent's own, else the session's.
     from .attribution import hook_origin

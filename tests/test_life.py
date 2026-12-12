@@ -266,6 +266,14 @@ def test_guard_mid_hour_keeps_nothing(db, home, monkeypatch):
     ('anthropic/claude-opus-5-5', 'claude-opus-5-5'),
     ('claude-opus-5-5', 'claude-opus-5-5'),
     ('DeepSeek-V4.1-Flash', 'deepseek-v4.1-flash'),
+    # Claude Code's own names, which it reports by the model's id.
+    ('opus', 'claude-opus-5-5'),
+    ('sonnet', 'claude-sonnet-5-5-20261001'),
+    ('opus', 'anthropic/claude-opus-5-5'),
+    ('best', 'claude-fable-5-2'),
+    # A longer context asked for, and the model reporting itself without it.
+    ('claude-opus-5-5[1m]', 'claude-opus-5-5'),
+    ('opus[1m]', 'claude-opus-5-5'),
 ])
 def test_the_guard_knows_a_gateways_name_for_the_same_model(configured, seen):
     from mnemos.life import _same_model
@@ -286,10 +294,32 @@ def test_the_guard_knows_a_gateways_name_for_the_same_model(configured, seen):
     ('ollama-cloud/deepseek-v4.1-flash-subscription', 'subscription'),
     ('ollama-cloud/deepseek-v4.1-flash-subscription', ''),
     ('deepseek-v4.1-flash', 'deepseek-v4.1-flash-pro'),
+    ('opus', 'claude-sonnet-5-5'),
+    ('opus', 'claude-opusx'),
+    ('sonnet', 'deepseek-v4.1-flash'),
+    ('best', 'gpt-5'),
+    ('claude-opus-5-5[1m]', 'claude-sonnet-5-5'),
 ])
 def test_the_guard_still_refuses_a_different_model(configured, seen):
     from mnemos.life import _same_model
     assert not _same_model(configured, seen)
+
+
+def test_an_hour_cannot_read_the_settings_its_endpoints_key_is_kept_in(tmp_path):
+    """The hour's claude process is given the endpoint's key and its shell
+    never is; nor may the agent read it from the Claude Code settings it came
+    from: ~/.claude's, or those of the Claude login the hours use."""
+    from mnemos.life import _files_and_command
+
+    login = tmp_path / 'login'
+    scope = {'agent_id': 'nova', 'person_id': 'user', 'project_scope': 'global'}
+    _, settings, _ = _files_and_command(
+        'mine', 'h1', tmp_path / 'hour', tmp_path / 'nova.db', scope,
+        '/opt/fake/claude', '/opt/fake/mnemos', environ={}, config_dir=str(login))
+    deny = settings['permissions']['deny']
+    for path in (Path.home() / '.claude/settings.json', Path.home() / '.claude/settings.local.json',
+                 login / 'settings.json', login / 'settings.local.json'):
+        assert f'Read(/{path})' in deny, path
 
 
 def test_an_hour_through_a_gateway_keeps_what_it_wrote(db, monkeypatch):
