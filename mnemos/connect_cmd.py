@@ -640,12 +640,16 @@ def _plan(h: hs.Harness, st: cn.Status, args) -> list[tuple[str, object]]:
     steps: list[tuple[str, object]] = []
     mnemos = cli_mnemos()
     name = getattr(args, "name", None) or cn.SERVER_NAME
-    upkeep = not st.upkeep and not getattr(args, "no_upkeep", False)
+    allow_upkeep = not getattr(args, "no_upkeep", False)
+    upkeep = not st.upkeep and allow_upkeep
+    upkeep_step = "schedule upkeep between sessions"
+    if h.key == "claude-code":
+        upkeep_step += " (regular and nightly passes, if supported)"
     if h.key == "hermes":
         if _hermes_step_needed(st, args):
             steps.append((_hermes_text(st, args), lambda: _hermes(scope, st, args)))
         if upkeep:
-            steps.append(("schedule upkeep between sessions", lambda: _upkeep(h, scope, args)))
+            steps.append((upkeep_step, lambda: _upkeep(h, scope, args)))
         return _with_hours(steps, h, scope, args)
     if st.mcp != "set":
         steps.append((f"add the Mnemos server to {h.label}", lambda: _add_server(h, scope, name, mnemos)))
@@ -660,11 +664,16 @@ def _plan(h: hs.Harness, st: cn.Status, args) -> list[tuple[str, object]]:
     ):
         hooks = ["the wake", *(["the cue"] if wants_cue else []), *(["the keep reminder"] if wants_keep else [])]
         what = hooks[0] if len(hooks) == 1 else ", ".join(hooks[:-1]) + " and " + hooks[-1]
-        steps.append((f"add {what} to {h.label}'s hooks", lambda: _hooks(h, scope, args)))
+        # Claude Code's hooks can schedule upkeep again when repairing a partial install.
+        with_upkeep = h.key == "claude-code" and allow_upkeep
+        text = f"add {what} to {h.label}'s hooks"
+        if with_upkeep:
+            text += f", and {upkeep_step}"
+        steps.append((text, lambda: _hooks(h, scope, args, with_upkeep=with_upkeep)))
         if h.key == "claude-code":
             return steps  # its hooks step schedules upkeep and says whether the quiet hours are on
     if upkeep:
-        steps.append(("schedule upkeep between sessions", lambda: _upkeep(h, scope, args)))
+        steps.append((upkeep_step, lambda: _upkeep(h, scope, args)))
     return _with_hours(steps, h, scope, args)
 
 
@@ -735,7 +744,7 @@ def _add_server(h: hs.Harness, scope, name: str, mnemos: str) -> tuple[bool, str
     return False, f"I don't know how to add a server to {h.label}."
 
 
-def _hooks(h: hs.Harness, scope, args) -> tuple[bool, str]:
+def _hooks(h: hs.Harness, scope, args, *, with_upkeep: bool) -> tuple[bool, str]:
     from . import cli
 
     ns = argparse.Namespace(
@@ -743,9 +752,7 @@ def _hooks(h: hs.Harness, scope, args) -> tuple[bool, str]:
         project_scope=None, db_path=_db(scope), timeout=15, settings=None, write=True,
         no_prompt=bool(getattr(args, "no_prompt", False)), prompt=False,
         no_stop=bool(getattr(args, "no_stop", False)),
-        # Claude Code's own hooks step also schedules upkeep and says whether the
-        # quiet hours are on (it turns none on); for the others connect does upkeep once.
-        no_upkeep=h.key != "claude-code" or bool(getattr(args, "no_upkeep", False)),
+        no_upkeep=not with_upkeep,
     )
     return cli._cmd_hooks(ns) == 0, ""
 
