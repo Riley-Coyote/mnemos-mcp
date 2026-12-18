@@ -329,11 +329,13 @@ def build_context_packet(
     if woke.tzinfo is None:
         woke = woke.astimezone()
     journal = None if wake == "light" else _latest_journal(store, scope, woke)
-    replies = [] if wake == "light" else _waiting_replies(store, scope)
-    # Said only where someone may be there to hear of them: never in one of my
-    # own hours (``MNEMOS_HOUR_ID``), and never to a guest, whose notes they aren't.
+    # Showing a reply marks it delivered. Leave it for the conversation,
+    # even when one of my own hours starts with a full wake.
+    in_hour = bool(named_in_the_environment("MNEMOS_HOUR_ID").strip())
+    replies = [] if wake == "light" or in_hour else _waiting_replies(store, scope)
+    # Waiting notes are also kept from guests: the notes aren't theirs.
     waiting_notes = (
-        [] if wake == "light" or voice not in (SELF, UNKNOWN) or named_in_the_environment("MNEMOS_HOUR_ID").strip()
+        [] if wake == "light" or voice not in (SELF, UNKNOWN) or in_hour
         else _waiting_notes(store, scope)
     )
     person_words = [] if wake == "light" else _person_words(store, scope, woke)
