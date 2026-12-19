@@ -362,7 +362,7 @@ def test_the_opus_hour_still_sees_reaffirmations_of_opus_beliefs(runtime):
     assert model_line(life.HOUR_MODEL) == "opus"  # the hour is Opus: these are its own
 
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    _, _, questions, _ = life._gather("mine", runtime.db_path, since, SCOPE)
+    _, _, questions, _, _ = life._gather("mine", runtime.db_path, since, SCOPE)
     assert [q["kind"] for q in questions] == ["reaffirm"], questions
 
 

@@ -77,6 +77,7 @@ FIRST_LOOK_HOURS = 24
 HANDOFF_LINES = 20
 CAPTURE_LINES = 30
 QUESTION_LINES = 5
+NOTE_LINES = 5
 LINE_CHARS = 160
 WORDS_FILE = {"mine": "my-hour.md", "ours": "our-hour.md", "dream": "dream.md"}
 # What each hour has offline (``hour_tools``): the own hour and our hour get
@@ -450,15 +451,17 @@ def _gather(kind, path, since, scope, model=HOUR_MODEL):
     try:
         handoffs = store.handoffs_since(since, **scope)
         if kind == "ours":
-            return handoffs, store.agent_captures_since(since, **scope), [], []
+            return handoffs, store.agent_captures_since(since, **scope), [], [], []
         questions = store.pending_reflections(**scope, limit=10_000, reader_model=model,
                                               names=_names(store, scope))
-        return handoffs, [], questions, store.journal_entries(**scope, limit=1)
+        # A note left before the last hour may still be waiting for the person.
+        notes = store.list_notes(**scope, unread=True, limit=NOTE_LINES)
+        return handoffs, [], questions, store.journal_entries(**scope, limit=1), notes
     finally:
         store.close()
 
 
-def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, online=None):
+def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes, online=None):
     """The prompt of an own hour or our hour: the agent's words for it, a line
     saying whether it can go online (``online``; None says nothing, as a
     hand-off doesn't, its tools being the agent's own), and what's waiting."""
@@ -484,6 +487,10 @@ def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, online
                          + f" [{question['target_id']}]")
         if len(questions) > QUESTION_LINES:
             lines.append(f"- and {len(questions) - QUESTION_LINES} more")
+        sections.append("\n".join(lines))
+    if notes:
+        lines = ["Notes you already left, not yet read (for context only)"]
+        lines.extend(f"- {_minute(note['created_at'])} · {_line(note['text'])}" for note in notes)
         sections.append("\n".join(lines))
     if latest:
         sections.append(f"Latest journal entry, {_minute(latest[0]['created_at'])}\n"
@@ -744,11 +751,12 @@ def _prepare(kind, store, since, scope, model, agent_id, records, online=None):
         said = [q["id"] for key in ("fading", "facts", "returning", "reaffirm", "new") for q in material[key]]
         return _dream_prompt(agent_id, material), waiting, skip, said, (
             {"rhymes_unseen": unseen} if unseen else {})
-    handoffs, captures, questions, latest = _gather(kind, store, since, scope, model)
+    handoffs, captures, questions, latest, notes = _gather(kind, store, since, scope, model)
     waiting = {"handoffs": len(handoffs), "captures": len(captures), "questions": len(questions)}
     skip = (f"No handoffs or captures since {_minute(since)}."
             if kind == "ours" and not handoffs and not captures else "")
-    return _prompt(kind, agent_id, since, handoffs, captures, questions, latest, online), waiting, skip, [], {}
+    prompt = _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes, online)
+    return prompt, waiting, skip, [], {}
 
 
 def _there(path) -> bool:
