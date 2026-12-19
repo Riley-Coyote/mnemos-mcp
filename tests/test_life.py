@@ -106,6 +106,47 @@ def test_waiting_says_nothing_when_nothing_waits(db):
         assert run(db, kind, dry_run=True, out=io.StringIO())['prompt'].endswith("What's waiting\n\nNothing.")
 
 
+def test_own_hour_previews_only_its_unread_notes_without_marking_them_read(db):
+    from mnemos.life import _minute
+
+    store = EngramStore(db)
+    try:
+        read = store.write_note('Already seen.', author='agent', kind='noticed', **SCOPE)
+        store.mark_notes_read([read], **SCOPE)
+        store.write_note('Another project.', author='agent', kind='noticed',
+                         **{**SCOPE, 'project_scope': 'elsewhere'})
+        store.write_note('From the person.', author='person', **SCOPE)
+        pending = store.write_note('The ferry moved.\nSecond line.', author='agent',
+                                   kind='noticed', **SCOPE)
+        created = store.get_note(pending, **SCOPE)['created_at']
+    finally:
+        store.close()
+
+    prompt = run(db, dry_run=True, out=io.StringIO())['prompt']
+    assert 'Notes you already left, not yet read' in prompt
+    assert f'- {_minute(created)} · The ferry moved.' in prompt
+    for text in ('Already seen.', 'Another project.', 'From the person.', 'Second line.'):
+        assert text not in prompt
+    assert 'The ferry moved.' not in run(db, 'ours', dry_run=True, out=io.StringIO())['prompt']
+    assert rows(db, 'SELECT read_at FROM notes WHERE id = ?', (pending,)) == [{'read_at': None}]
+
+
+def test_own_hour_limits_the_preview_to_the_newest_unread_notes(db):
+    from mnemos.life import NOTE_LINES
+
+    store = EngramStore(db)
+    try:
+        for i in range(NOTE_LINES + 1):
+            store.write_note(f'Ferry update {i}.', author='agent', kind='noticed', **SCOPE)
+    finally:
+        store.close()
+
+    prompt = run(db, dry_run=True, out=io.StringIO())['prompt']
+    assert prompt.count('Ferry update') == NOTE_LINES
+    assert 'Ferry update 0.' not in prompt
+    assert f'Ferry update {NOTE_LINES}.' in prompt
+
+
 def test_our_hour_skips_without_work(db, tmp_path):
     record = run(db, 'ours')
     assert record['status'] == 'skipped'
