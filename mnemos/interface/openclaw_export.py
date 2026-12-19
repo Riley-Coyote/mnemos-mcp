@@ -39,7 +39,7 @@ class OpenClawExporter:
         memory_md = self._export_memory_md(agent_id)
         if memory_md:
             path = self._workspace / "MEMORY.md"
-            path.write_text(memory_md)
+            path.write_text(memory_md, encoding="utf-8")
             result[str(path)] = len(memory_md)
 
         daily = self._export_daily_log(agent_id)
@@ -48,7 +48,7 @@ class OpenClawExporter:
             mem_dir.mkdir(parents=True, exist_ok=True)
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             path = mem_dir / f"{today}.md"
-            path.write_text(daily)
+            path.write_text(daily, encoding="utf-8")
             result[str(path)] = len(daily)
 
         beliefs_md = self._export_beliefs(agent_id)
@@ -56,7 +56,7 @@ class OpenClawExporter:
             mem_dir = self._workspace / "memory"
             mem_dir.mkdir(parents=True, exist_ok=True)
             path = mem_dir / "beliefs.md"
-            path.write_text(beliefs_md)
+            path.write_text(beliefs_md, encoding="utf-8")
             result[str(path)] = len(beliefs_md)
 
         topics = self._export_topics(agent_id)
@@ -66,7 +66,7 @@ class OpenClawExporter:
             for topic_name, content in topics.items():
                 safe_name = topic_name.replace(" ", "-").replace("/", "-")
                 path = topics_dir / f"{safe_name}.md"
-                path.write_text(content)
+                path.write_text(content, encoding="utf-8")
                 result[str(path)] = len(content)
 
         return result

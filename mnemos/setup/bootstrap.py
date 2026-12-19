@@ -234,11 +234,11 @@ def bootstrap(
             result["errors"].append(f"Template not found: {template_path}")
             continue
 
-        content = template_path.read_text()
+        content = template_path.read_text(encoding="utf-8")
         personalized = _personalize(content, replacements)
 
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dest_path.write_text(personalized)
+        dest_path.write_text(personalized, encoding="utf-8")
         result["files_created"].append(str(dest_path))
 
     # ── Step 4: Create .env template ──

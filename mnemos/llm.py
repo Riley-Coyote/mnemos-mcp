@@ -425,7 +425,7 @@ def _find_env_key(key_name: str) -> tuple[str, str]:
     for env_path in _env_search_paths():
         if env_path.exists():
             try:
-                for line in env_path.read_text().splitlines():
+                for line in env_path.read_text(encoding="utf-8").splitlines():
                     line = line.strip()
                     if line.startswith(f"{key_name}="):
                         val = line.split("=", 1)[1].strip().strip('"').strip("'")
@@ -457,7 +457,7 @@ def _load_openclaw_openrouter_key() -> str:
     if not openclaw_config.exists():
         return ""
     try:
-        with open(openclaw_config) as f:
+        with open(openclaw_config, encoding="utf-8") as f:
             cfg = json.load(f)
         perplexity = cfg["tools"]["web"]["search"]["perplexity"]
         key = perplexity.get("apiKey", "")

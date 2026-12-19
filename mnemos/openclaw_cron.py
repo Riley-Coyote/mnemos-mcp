@@ -129,7 +129,7 @@ def install_cron_jobs(
         return {"success": False, "error": f"jobs.json not found: {path}"}
 
     try:
-        existing = json.loads(path.read_text())
+        existing = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
         return {"success": False, "error": f"Failed to read jobs.json: {e}"}
 
@@ -157,9 +157,9 @@ def install_cron_jobs(
         # Write in same format as found
         if isinstance(existing, dict):
             existing["jobs"] = job_list
-            path.write_text(json.dumps(existing, indent=2))
+            path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
         else:
-            path.write_text(json.dumps(job_list, indent=2))
+            path.write_text(json.dumps(job_list, indent=2), encoding="utf-8")
     except OSError as e:
         return {"success": False, "error": f"Failed to write jobs.json: {e}"}
 

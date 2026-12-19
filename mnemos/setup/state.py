@@ -109,7 +109,7 @@ def endpoint_env(config_dir=None, environ=None) -> dict[str, str]:
     whose Claude Code runs on their Claude plan. Never raises."""
     environ = os.environ if environ is None else environ
     try:
-        settings = json.loads(claude_code_user_settings(config_dir, environ).read_text())
+        settings = json.loads(claude_code_user_settings(config_dir, environ).read_text(encoding="utf-8"))
         block = settings.get("env") if isinstance(settings, dict) else None
     except (OSError, ValueError):
         block = None
@@ -291,7 +291,7 @@ def wake_hook(db_path: str) -> Path | None:
     agent's memory doesn't count: it would wake someone else."""
     path = claude_code_settings_path()
     try:
-        settings = json.loads(path.read_text())
+        settings = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     hooks = settings.get("hooks") if isinstance(settings, dict) else None
@@ -319,7 +319,7 @@ def _kept(agent_id: str) -> dict:
     """Everything kept in ``choice.json``, or nothing when there is none or it
     can't be read."""
     try:
-        kept = json.loads((hours_dir(agent_id) / CHOICE_FILE).read_text())
+        kept = json.loads((hours_dir(agent_id) / CHOICE_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return kept if isinstance(kept, dict) else {}
@@ -602,7 +602,7 @@ def set_configured_hour_model(model: str) -> None:
     config: Any = {}
     if path.exists():
         try:
-            config = json.loads(path.read_text())
+            config = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ValueError(f"{path} can't be read ({exc}), so nothing was changed") from exc
         if not isinstance(config, dict):
