@@ -87,3 +87,38 @@ def test_agents_config_with_arabic_names_loads(tmp_path):
 
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     assert "مساعد" in done.stdout.decode("utf-8")
+
+
+def test_a_file_from_before_in_the_ansi_code_page_never_stops_a_sync(tmp_path):
+    """Before this, Mnemos on Windows wrote the bridge's files in the ANSI code
+    page, so one may hold "é" as the single byte E9, which isn't UTF-8. The
+    shared copies are only compared, and are rewritten as UTF-8; an agent's
+    own file that isn't UTF-8 skips that agent alone, and the others sync."""
+    good, odd = tmp_path / "good", tmp_path / "odd"
+    for workspace in (good, odd):
+        (workspace / "memory").mkdir(parents=True)
+    (good / "memory" / "active-context.md").write_bytes(NOTE.encode("utf-8"))
+    (odd / "memory" / "active-context.md").write_bytes("café\n".encode("cp1252"))
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "good-context.md").write_bytes("café, before\n".encode("cp1252"))
+    (shared / "cross-agent-context.md").write_bytes("café, before\n".encode("cp1252"))
+
+    done = _run(
+        """
+        import json, sys
+        from mnemos.multiagent.bridge import CrossAgentBridge
+        good, odd, shared = sys.argv[1:]
+        bridge = CrossAgentBridge(agents_config=[{"name": "good", "workspace": good},
+                                                 {"name": "odd", "workspace": odd}],
+                                  shared_dir=shared)
+        result = bridge.sync()
+        print(json.dumps([result["agents_synced"], result["agents_skipped"]]))
+        """,
+        str(good), str(odd), str(shared),
+    )
+
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode("utf-8").strip() == "[1, 1]"
+    assert (shared / "good-context.md").read_bytes().decode("utf-8") == NOTE
+    assert "نعمل في مشروع الحج" in (shared / "cross-agent-context.md").read_bytes().decode("utf-8")

@@ -123,7 +123,10 @@ class CrossAgentBridge:
 
                 # Write per-agent summary to shared dir
                 summary_path = self._shared_dir / f"{name}-context.md"
-                old_content = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
+                # Only compared: one an older Mnemos wrote on Windows, in the
+                # ANSI code page, is rewritten as UTF-8 rather than stopping the sync.
+                old_content = (summary_path.read_text(encoding="utf-8", errors="replace")
+                               if summary_path.exists() else "")
 
                 if content != old_content:
                     summary_path.write_text(content, encoding="utf-8")
@@ -131,7 +134,8 @@ class CrossAgentBridge:
 
                 result["agents_synced"] += 1
 
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
+                # An agent's own file that isn't UTF-8 skips that agent alone.
                 result["changes"].append(f"{name}: read error — {e}")
                 result["agents_skipped"] += 1
 
@@ -140,7 +144,8 @@ class CrossAgentBridge:
             combined = self._build_combined_context(agent_contexts)
             combined_path = self._shared_dir / "cross-agent-context.md"
 
-            old_combined = combined_path.read_text(encoding="utf-8") if combined_path.exists() else ""
+            old_combined = (combined_path.read_text(encoding="utf-8", errors="replace")
+                            if combined_path.exists() else "")
             if combined != old_combined:
                 combined_path.write_text(combined, encoding="utf-8")
                 result["changes"].append("cross-agent-context.md updated")
