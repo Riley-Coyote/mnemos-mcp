@@ -104,6 +104,43 @@ def test_an_agent_is_known_by_what_connect_wrote_then_by_its_handshake(monkeypat
 # ── Previewing writes nothing; the list reads the machine ──
 
 
+@pytest.mark.parametrize("backend, skip", [("launchd", False), ("launchd", True), ("unsupported", False)])
+def test_claude_code_previews_the_upkeep_its_hooks_install(
+    agents, monkeypatch, capsys, os_scheduler, backend, skip,
+):
+    from mnemos.setup import scheduler
+
+    monkeypatch.setattr(scheduler, "detect_backend", lambda system=None: backend)
+    claude = agents.parent / "bin" / "claude"
+    claude.write_text("#!/bin/sh\nexit 0\n")
+    claude.chmod(0o755)
+    args = ["connect", "claude-code", "--no-stop"] + (["--no-upkeep"] if skip else [])
+
+    assert main(args) == 0
+    plan = _out(capsys).split("Connecting does:")[1]
+    assert not os_scheduler.loaded
+    assert main([*args, "--write"]) == 0
+    expected = {"com.mnemos.claude-code.maintain", "com.mnemos.claude-code.maintain-deep"}
+    assert os_scheduler.loaded == (expected if backend == "launchd" and not skip else set())
+    if skip:
+        assert "schedule upkeep" not in plan
+    else:
+        assert plan.count("schedule upkeep between sessions") == 1
+        assert "nightly" in plan and "if supported" in plan
+
+    if backend == "launchd":
+        _out(capsys)
+        # Adding the missing Stop hook schedules upkeep even if it was already on.
+        assert main(["connect", "claude-code"]) == 0
+        assert "schedule upkeep between sessions" in _out(capsys)
+        assert main(["connect", "claude-code", "--no-upkeep", "--write"]) == 0
+        _out(capsys)
+        # With all hooks present, only missing upkeep should be offered.
+        assert main(["connect", "claude-code"]) == 0
+        assert ("schedule upkeep between sessions" in _out(capsys)) == skip
+        assert os_scheduler.loaded == (set() if skip else expected)
+
+
 def test_a_preview_and_the_list_write_nothing(agents, tmp_path, capsys):
     before = sorted(p for p in tmp_path.rglob("*") if p.is_file())
     assert main(["connect"]) == 0

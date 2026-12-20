@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `mnemos connect claude-code` now previews the regular and nightly upkeep its hooks
+  schedule on supported systems. `--no-upkeep` skips scheduling and leaves existing jobs alone.
+
 ## 0.8.0 (2026-12-11)
 
 What two agents living in Mnemos found in their first week, and what their people asked. Rowan
