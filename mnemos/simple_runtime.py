@@ -5823,7 +5823,14 @@ class MnemosRuntime:
             kind = "Lesson" if {"lesson", "distilled"} & set(engram.tags or []) else "Memory"
             lines = [f"{kind} {note_id}, {_age_text(engram.created_at)}{origin_suffix({'origin': engram.origin})}:", engram.content]
             if engram.impact and engram.impact != engram.content:
-                lines.append(f"What it changed: {engram.impact}")
+                if engram.lineage.supersedes:
+                    source = engram.impact_source or "unknown"
+                    lines.extend([
+                        f"Saved impact ({source}). It may predate this correction.",
+                        engram.impact,
+                    ])
+                else:
+                    lines.append(f"What it changed: {engram.impact}")
             if faded:
                 lines.append(
                     "It had faded into the archive; recalling it by its id brought it back."
