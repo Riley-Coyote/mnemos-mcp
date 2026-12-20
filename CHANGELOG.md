@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+- **A quiet hour leaves your replies for the conversation.** A reply to one of the agent's notes
+  was shown to the next hour that woke fully, and showing it marked it delivered, so the session
+  it was written for never saw it. Hours now leave replies alone, as they already left the notes
+  waiting for you. (#35, by deng-weilin; reported in #25.)
+- **An hour sees the notes it already left you.** "What's waiting" lists the agent's own notes
+  you haven't read yet (the newest five, the first line of each), as context only, so an hour
+  doesn't leave the same note twice. The agent's own hour and our hour both get it; reading them
+  marks nothing read. (#36, by deng-weilin; reported in #26.)
+- **Text files are UTF-8 on Windows too.** Some reads and writes used the system's default
+  encoding, on Windows the ANSI code page, so an agent writing in Arabic, or anything else outside
+  it, crashed the cross-agent sync and the OpenClaw export. They're UTF-8 now. A file an older
+  Mnemos wrote in the old encoding doesn't stop a sync: a shared copy is rewritten, and an agent's
+  own file that isn't UTF-8 skips that agent alone. (#38, by alialrikabi313.)
 - `mnemos connect claude-code` now previews the regular and nightly upkeep its hooks
   schedule on supported systems. `--no-upkeep` skips scheduling and leaves existing jobs alone.
+  (#32, by quippy-dev.)
 
 ## 0.8.0 (2026-12-11)
 
