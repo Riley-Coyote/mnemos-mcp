@@ -90,14 +90,14 @@ def openclaw_hook_dir() -> Path:
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
 
 def _read_toml(path: Path) -> dict | None:
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return None
     try:
@@ -296,7 +296,7 @@ def has_hook(harness: table.Harness, kind: str, agent_id: str, db_path: str) -> 
             return False
         handler = openclaw_hook_dir() / "handler.js"
         try:
-            text = handler.read_text()
+            text = handler.read_text(encoding="utf-8")
         except OSError:
             return False
         return db_path in text or str(Path(db_path).expanduser()) in text
@@ -326,7 +326,7 @@ class Opened:
 def _openclaw_hook_scope() -> tuple[str | None, str | None] | None:
     """The (agent id, store) OpenClaw's mnemos-wake hook wakes with."""
     try:
-        text = (openclaw_hook_dir() / "handler.js").read_text()
+        text = (openclaw_hook_dir() / "handler.js").read_text(encoding="utf-8")
     except OSError:
         return None
     match = re.search(r"^const ARGS = (\[.*\]);$", text, re.MULTILINE)

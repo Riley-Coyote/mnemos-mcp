@@ -234,7 +234,7 @@ def model_catalog(model: str, config_dir: str | None = None) -> dict:
         config_dir or os.environ.get("CODEX_HOME") or Path.home() / ".codex"
     ).expanduser()
     try:
-        models = json.loads((home / "models_cache.json").read_text())["models"]
+        models = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))["models"]
         entry = next(m for m in models if m.get("slug") == model)
     except (OSError, ValueError, KeyError, StopIteration, TypeError) as exc:
         raise ValueError(

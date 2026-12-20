@@ -2947,7 +2947,7 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 settings = json.load(f)
         except json.JSONDecodeError as exc:
             # Never clobber a settings file we cannot parse — that file is
@@ -5474,7 +5474,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             try:
-                with open(path) as f:
+                with open(path, encoding="utf-8") as f:
                     config = json.load(f)
             except json.JSONDecodeError as exc:
                 print(f"Refusing to overwrite unparseable {path}: {exc}", file=sys.stderr)
@@ -5707,7 +5707,7 @@ def _without_mnemos_hooks(path: Path, *, write: bool) -> tuple[int, str]:
     if not path.exists():
         return 0, ""
     try:
-        settings = json.loads(path.read_text())
+        settings = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return 0, f"left {path} alone: it can't be read ({exc})"
     hooks = settings.get("hooks") if isinstance(settings, dict) else None
@@ -5740,7 +5740,7 @@ def _without_desktop_server(path: Path, name: str, *, write: bool) -> tuple[bool
     if not path.exists():
         return False, ""
     try:
-        config = json.loads(path.read_text())
+        config = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return False, f"left {path} alone: it can't be read ({exc})"
     servers = config.get("mcpServers") if isinstance(config, dict) else None
