@@ -1964,12 +1964,12 @@ class EngramStore:
         if not rows:
             return 0
         with self.transaction() as conn:
-            conn.executemany(
+            result = conn.executemany(
                 "UPDATE engrams SET accessibility = ?, strength = ?, stability = ?, state = ? "
-                "WHERE id = ?",
+                "WHERE id = ? AND state != 'archived'",
                 rows,
             )
-        return len(rows)
+            return result.rowcount
 
     def engram_visible_in_scope(
         self,
@@ -2551,6 +2551,18 @@ class EngramStore:
 
     # ── Connections ──
 
+    def save_discovered_connection(self, source_id: str, edge: Connection) -> bool:
+        """Commit just the edge if both endpoints are still active."""
+        with self.transaction() as conn:
+            live = conn.execute(
+                "SELECT count(*) FROM engrams WHERE id IN (?, ?) AND state = 'active'",
+                (source_id, edge.target_id),
+            ).fetchone()[0]
+            if live != 2:
+                return False
+            self._save_connection_no_commit(conn, source_id, edge)
+            return True
+
     def save_connection(self, source_id: str, conn_obj: Connection) -> None:
         """Save a typed connection (with auto-commit)."""
         with self.transaction() as conn:
@@ -2922,11 +2934,17 @@ class EngramStore:
 
     # ── Archive ──
 
-    def archive_engram(self, engram: Engram, reason: str = "low_accessibility") -> None:
+    def archive_engram(self, engram: Engram, reason: str = "low_accessibility") -> bool:
         """Move engram to cold storage."""
         from datetime import datetime, timezone
 
         with self.transaction() as conn:
+            # Only natural fading must yield to a prior archive. Explicit
+            # withdrawal can still close a previously recoverable memory.
+            if reason in FADED_ARCHIVE_REASONS and not conn.execute(
+                "SELECT 1 FROM engrams WHERE id = ? AND state != 'archived'", (engram.id,)
+            ).fetchone():
+                return False
             conn.execute(
                 "INSERT OR REPLACE INTO archive "
                 "(id, content, content_at_encoding, kind, tags, "
@@ -2953,6 +2971,7 @@ class EngramStore:
                 "DELETE FROM reflection_queue WHERE target_id = ? AND answered_at IS NULL",
                 (engram.id,),
             )
+            return True
 
     def search_archive(self, query: str, limit: int = 20) -> list[dict]:
         """Search archived engrams by content (for resharpen)."""

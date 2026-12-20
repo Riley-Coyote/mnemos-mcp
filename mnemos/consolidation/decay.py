@@ -258,8 +258,8 @@ def _decay_engram(
 
     # 4. STATE TRANSITIONS
     if new_accessibility < archive_threshold:
-        store.archive_engram(engram, reason="decay_below_threshold")
-        stats["engrams_archived"] += 1
+        if store.archive_engram(engram, reason="decay_below_threshold"):
+            stats["engrams_archived"] += 1
         return None
     elif new_accessibility < dormant_threshold and not was_dormant:
         engram.state = "dormant"

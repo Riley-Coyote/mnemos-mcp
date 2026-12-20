@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A memory you forget stays forgotten during linking and decay.** If you forget a
+  memory while upkeep is running, the pass can no longer bring it back or mark it
+  as recoverable. You can still recover memories that faded naturally by ID.
+  Restart servers and workers together so older passes stop. This change cannot
+  repair past withdrawals. Maintenance rule 28 raises the store minimum from 27.
+  Rolling back the executable leaves that minimum in place.
 - **A quiet hour leaves your replies for the conversation.** A reply to one of the agent's notes
   was shown to the next hour that woke fully, and showing it marked it delivered, so the session
   it was written for never saw it. Hours now leave replies alone, as they already left the notes

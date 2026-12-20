@@ -267,23 +267,16 @@ def run_connection_discovery(
 
                 strength = min(0.95, cls.confidence + 0.05 * tag_overlap)
 
-                if cls.direction == "reverse":
-                    # The existing memory is the source ("it caused this one"):
-                    # the edge is its own, not this memory's toward it.
-                    store.save_connection(cls.candidate_id, Connection(
-                        target_id=engram.id,
-                        relation=cls.relation,
-                        strength=round(strength, 3),
-                        formed_by="consolidation",
-                    ))
-                else:
-                    engram.add_connection(
-                        target_id=cls.candidate_id,
-                        relation=cls.relation,
-                        strength=round(strength, 3),
-                        formed_by="consolidation",
-                    )
-                stats["connections_created"] += 1
+                source, target = (
+                    (cls.candidate_id, engram.id) if cls.direction == "reverse"
+                    else (engram.id, cls.candidate_id)
+                )
+                stats["connections_created"] += store.save_discovered_connection(source, Connection(
+                    target_id=target,
+                    relation=cls.relation,
+                    strength=round(strength, 3),
+                    formed_by="consolidation",
+                ))
         else:
             # Fallback when no LLM client is available: FTS keyword overlap
             # is correlation, not evidence of support. Write CO_ACTIVATED so
@@ -292,15 +285,12 @@ def run_connection_discovery(
             for match in candidates[:5]:
                 tag_overlap = len(set(engram.tags) & set(match.tags))
                 strength = min(0.8, 0.3 + 0.1 * tag_overlap)
-                engram.add_connection(
+                stats["connections_created"] += store.save_discovered_connection(engram.id, Connection(
                     target_id=match.id,
                     relation=ConnectionRelation.CO_ACTIVATED,
                     strength=strength,
                     formed_by="consolidation_no_llm",
-                )
-                stats["connections_created"] += 1
-
-        store.save_engram(engram)
+                ))
 
     if lookup.network:
         # Lookups by meaning that timed out, and memories linked by their
@@ -415,14 +405,14 @@ def _reclassify_old_connections(
                         (conn.target_id, engram.id) if cls.direction == "reverse"
                         else (engram.id, conn.target_id)
                     )
-                    store.save_connection(source, Connection(
+                    if store.save_discovered_connection(source, Connection(
                         target_id=target,
                         relation=cls.relation,
                         strength=round(cls.confidence, 3),
                         formed_by="consolidation_reclassified",
-                    ))
-                    stats["connections_reclassified"] += 1
-                    reclassified_count += 1
+                    )):
+                        stats["connections_reclassified"] += 1
+                        reclassified_count += 1
                     break
 
         # Remove connections the LLM explicitly called NONE (false positives)
