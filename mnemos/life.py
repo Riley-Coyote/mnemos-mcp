@@ -450,12 +450,13 @@ def _gather(kind, path, since, scope, model=HOUR_MODEL):
     store = ReadOnlyEngramStore(path)
     try:
         handoffs = store.handoffs_since(since, **scope)
+        # A note left before the last hour may still be waiting for the person:
+        # either hour may leave one, and our hour is for leaving one.
+        notes = store.list_notes(**scope, unread=True, limit=NOTE_LINES)
         if kind == "ours":
-            return handoffs, store.agent_captures_since(since, **scope), [], [], []
+            return handoffs, store.agent_captures_since(since, **scope), [], [], notes
         questions = store.pending_reflections(**scope, limit=10_000, reader_model=model,
                                               names=_names(store, scope))
-        # A note left before the last hour may still be waiting for the person.
-        notes = store.list_notes(**scope, unread=True, limit=NOTE_LINES)
         return handoffs, [], questions, store.journal_entries(**scope, limit=1), notes
     finally:
         store.close()
