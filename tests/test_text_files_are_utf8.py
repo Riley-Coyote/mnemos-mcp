@@ -49,22 +49,31 @@ def test_bridge_syncs_an_arabic_active_context(tmp_path):
 
 
 def test_openclaw_export_writes_arabic_memory_as_utf8(tmp_path):
+    # The memory reaches the child in a file, not on its command line: under
+    # LC_ALL=C, Linux decodes argv as ASCII and the Arabic would arrive as
+    # surrogates before the exporter saw it (macOS always decodes argv as UTF-8).
+    memory = tmp_path / "memory.txt"
+    memory.write_bytes(NOTE.encode("utf-8"))
+    out = tmp_path / "out"
+    out.mkdir()
     done = _run(
         """
         import sys
+        from pathlib import Path
         from mnemos.interface.openclaw_export import OpenClawExporter
+        note = Path(sys.argv[2]).read_bytes().decode("utf-8")
         exporter = OpenClawExporter(None, sys.argv[1])
-        exporter._export_memory_md = lambda agent_id: sys.argv[2]
+        exporter._export_memory_md = lambda agent_id: note
         exporter._export_daily_log = lambda agent_id: ""
         exporter._export_beliefs = lambda agent_id: ""
         exporter._export_topics = lambda agent_id: {}
         exporter.export_all()
         """,
-        str(tmp_path), NOTE,
+        str(out), str(memory),
     )
 
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    written = (tmp_path / "MEMORY.md").read_bytes().decode("utf-8")
+    written = (out / "MEMORY.md").read_bytes().decode("utf-8")
     assert written.replace("\r\n", "\n") == NOTE
 
 
