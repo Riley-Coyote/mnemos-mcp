@@ -398,7 +398,7 @@ def test_a_named_minds_hours_are_given_the_questions_kept_for_its_model(tmp_path
         rt.close()
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
 
-    _handoffs, _captures, questions, _latest = _gather('mine', path, since, SCOPE, model='Rowan')
+    _handoffs, _captures, questions, _latest, _notes = _gather('mine', path, since, SCOPE, model='Rowan')
     assert [q['target_id'] for q in questions if q['kind'] == 'belief'] == [target]
     material = _dream_material(path, since, SCOPE, 'Rowan', [])
     assert [q['target_id'] for q in material['returning']] == [target]

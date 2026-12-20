@@ -398,7 +398,7 @@ def test_the_hour_gathers_questions_addressed_to_it(runtime):
         **SCOPE, for_model=model_line(life.HOUR_MODEL),
     )
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    _, _, questions, _ = life._gather("mine", runtime._store.db_path, since, SCOPE)
+    _, _, questions, _, _ = life._gather("mine", runtime._store.db_path, since, SCOPE)
     assert [(question["kind"], question["target_id"]) for question in questions
             if question["kind"] == "belief"] == [("belief", target)]
 
