@@ -583,6 +583,26 @@ def test_a_journal_line_a_colleague_wrote_is_not_claimed(tmp_path):
     assert "the last journal entry here, unsigned (just now): Nobody can say whose this is." in packet, packet
 
 
+def test_an_hour_leaves_a_reply_for_the_next_conversation(tmp_path, monkeypatch):
+    db = tmp_path / "memory.db"
+    rt = _runtime(db)
+    try:
+        note_id = _said(rt.note("Which day?", "question", signed_as=OPUS), "Note ID: ")
+        words = "Keep the survey on Thursday."
+        rt.reply_to_note(note_id, words)
+        with monkeypatch.context() as hour:
+            hour.setenv("MNEMOS_HOUR_ID", "hour-2026-10-02-mine")
+            packet = rt.context()
+        query = "SELECT delivered_at FROM notes WHERE author = 'person'"
+        assert _rows(db, query) == [{"delivered_at": None}]
+        assert words not in packet
+        assert words in rt.context()
+        assert _rows(db, query)[0]["delivered_at"] is not None
+        assert words not in rt.context()
+    finally:
+        rt.close()
+
+
 def test_a_reply_is_delivered_exactly_once_and_three_at_a_time(tmp_path):
     home = _home(tmp_path)
     db = tmp_path / "memory.db"
