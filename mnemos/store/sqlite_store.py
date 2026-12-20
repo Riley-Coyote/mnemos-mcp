@@ -1946,10 +1946,13 @@ class EngramStore:
             # a copy of a real store rewrote 29,379 version rows.
             self._append_versions_no_commit(conn, engram, changed=changed)
 
-    def save_fading(self, engrams: Iterable[Engram]) -> int:
+    def save_fading(
+        self, engrams: Iterable[Engram], *, skipped: set[str] | None = None,
+    ) -> int:
         """Write what a decay pass changes in each of ``engrams``: its
         accessibility, strength, stability and state, and nothing else, all
-        in one transaction. Returns how many were written.
+        in one transaction. Return how many were written and, if requested,
+        collect the IDs skipped because they were archived or removed.
 
         ``save_engram`` rewrites a memory whole: the row, its word index entry
         (a delete that reads the whole index, since the id is not indexed
@@ -1969,6 +1972,14 @@ class EngramStore:
                 "WHERE id = ? AND state != 'archived'",
                 rows,
             )
+            # Only a competing withdrawal or deletion needs another lookup.
+            # Check under the same lock so a later change cannot affect the report.
+            if skipped is not None and result.rowcount < len(rows):
+                for *_, memory_id in rows:
+                    if not conn.execute(
+                        "SELECT 1 FROM engrams WHERE id = ? AND state != 'archived'", (memory_id,),
+                    ).fetchone():
+                        skipped.add(memory_id)
             return result.rowcount
 
     def engram_visible_in_scope(
@@ -2935,7 +2946,7 @@ class EngramStore:
     # ── Archive ──
 
     def archive_engram(self, engram: Engram, reason: str = "low_accessibility") -> bool:
-        """Move engram to cold storage."""
+        """Archive the memory. Return False if a fade lost to an earlier removal."""
         from datetime import datetime, timezone
 
         with self.transaction() as conn:

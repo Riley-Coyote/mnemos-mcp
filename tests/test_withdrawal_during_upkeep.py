@@ -38,13 +38,15 @@ def test_withdrawal_during_upkeep(tmp_path, monkeypatch, step):
         else:
             with store.transaction() as conn:
                 conn.execute("UPDATE engrams SET accessibility = ? WHERE state = 'active'",
-                             (0.23 if step == "fading" else 0.001,))
+                             (0.04 if step == "fading" else 0.001,))
             if step == "fading":
                 save = store.save_fading
 
-                def before_save(rows):
+                def before_save(rows, **kwargs):
                     pause(rows[0])
-                    return save(rows)
+                    count = save(rows, **kwargs)
+                    assert count == len(rows) - 1
+                    return count
 
                 monkeypatch.setattr(store, "save_fading", before_save)
             else:
@@ -56,8 +58,12 @@ def test_withdrawal_during_upkeep(tmp_path, monkeypatch, step):
                     return archive(memory, **kwargs)
 
                 monkeypatch.setattr(store, "archive_engram", before_archive)
-                monkeypatch.setattr("mnemos.consolidation.decay.LivedClock.hours_between", lambda *a, **kw: 100)
-            run_decay_pass(store, {}, **scope)
+            monkeypatch.setattr("mnemos.consolidation.decay.LivedClock.hours_between", lambda *a, **kw: 100)
+            stats = run_decay_pass(store, {"stability_decay_factor": 0}, **scope)
+            if step == "fading":
+                assert stats["engrams_dormant"] == stats["engrams_decayed"] == 3
+            elif step == "threshold":
+                assert stats["engrams_archived"] == 3
 
         if step == "natural":
             key = conn.execute("SELECT id FROM archive WHERE archive_reason='decay_below_threshold'").fetchone()[0]

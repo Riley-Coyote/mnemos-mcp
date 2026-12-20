@@ -126,6 +126,13 @@ def _linkable(
     return {row[0] for row in rows}
 
 
+def _still_active(store: EngramStore, memory_id: str) -> bool:
+    """Recheck a snapshot before giving its words to a provider."""
+    return store._get_conn().execute(
+        "SELECT 1 FROM engrams WHERE id = ? AND state = 'active'", (memory_id,),
+    ).fetchone() is not None
+
+
 def run_connection_discovery(
     store: EngramStore,
     embedding_index: Any | None = None,
@@ -212,6 +219,8 @@ def run_connection_discovery(
         # 1. Candidates by meaning (if available, within the pass's time):
         # the memories it isn't linked to yet, at or above the similarity.
         if lookup.meaning:
+            if lookup.network and not _still_active(store, engram.id):
+                continue
             reachable = linkable - existing_target_ids - {engram.id}
             for eid, _similarity in lookup.neighbours(engram, reachable):
                 candidate = (
@@ -258,6 +267,9 @@ def run_connection_discovery(
 
         # 3. Classify relationships via LLM (or fallback)
         if llm_client:
+            candidates = [c for c in candidates if _still_active(store, c.id)]
+            if not candidates or not _still_active(store, engram.id):
+                continue
             classifications = classify_connections(llm_client, engram, candidates)
             for cls in classifications:
                 tag_overlap = 0
@@ -351,10 +363,10 @@ def _reclassify_old_connections(
     cycle. ``reclassify_stopped`` says so, and why, in the cycle's log.
     """
     # Find engrams with unclassified connections
-    reclassified_count = 0
+    attempted = 0
 
     for engram in all_active:
-        if reclassified_count >= batch_size:
+        if attempted >= batch_size:
             break
 
         connections = store.get_connections(engram.id)
@@ -370,10 +382,10 @@ def _reclassify_old_connections(
         targets = []
         for conn in raw_connections:
             target = store.get_engram(conn.target_id)
-            if target:
+            if target and target.state == "active":
                 targets.append(target)
 
-        if not targets:
+        if not targets or not _still_active(store, engram.id):
             continue
 
         # Classify the batch
@@ -405,6 +417,8 @@ def _reclassify_old_connections(
                         (conn.target_id, engram.id) if cls.direction == "reverse"
                         else (engram.id, conn.target_id)
                     )
+                    # A withdrawal during the call cannot refund the work.
+                    attempted += 1
                     if store.save_discovered_connection(source, Connection(
                         target_id=target,
                         relation=cls.relation,
@@ -412,7 +426,6 @@ def _reclassify_old_connections(
                         formed_by="consolidation_reclassified",
                     )):
                         stats["connections_reclassified"] += 1
-                        reclassified_count += 1
                     break
 
         # Remove connections the LLM explicitly called NONE (false positives)
