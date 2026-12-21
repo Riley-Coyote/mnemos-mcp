@@ -14,9 +14,10 @@ import signal
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from mcp import types
+from pydantic import AliasChoices, Field
 
 from .mcp_compat import Context, Server, client_name as _handshake_client_name, make_server
 from .attribution import bind_origin, mcp_origin
@@ -42,6 +43,12 @@ from .simple_tools import (
 )
 
 logger = logging.getLogger("mnemos.simple_mcp")
+
+# Clients may guess a write argument before loading the tool schema. Keep
+# the advertised name first so it also wins when both spellings are sent.
+_Text = Annotated[str, Field(validation_alias=AliasChoices("text", "content"))]
+_Content = Annotated[str, Field(validation_alias=AliasChoices("content", "text"))]
+_Correction = Annotated[str, Field(validation_alias=AliasChoices("correction", "text", "content"))]
 
 # What recall declares it may answer with, in characters. Claude Code saves a
 # tool's answer to a file once it's over 50,000 unless the tool declares its own
@@ -288,7 +295,7 @@ def register_simple_tools(server: Server) -> None:
         )
     )
     @_attributed
-    def mnemos_handoff(text: str, signed_as: str = "", ctx: Context | None = None) -> str:
+    def mnemos_handoff(text: _Text, signed_as: str = "", ctx: Context | None = None) -> str:
         """Leave your own note on where you are, in first person, signed.
 
         Use after meaningful progress or a changed plan, while unresolved
@@ -330,7 +337,7 @@ def register_simple_tools(server: Server) -> None:
     )
     @_attributed
     def mnemos_journal(
-        text: str = "", signed_as: str = "", mood: str = "", day: str = "", ctx: Context | None = None,
+        text: _Text = "", signed_as: str = "", mood: str = "", day: str = "", ctx: Context | None = None,
     ) -> str:
         """Write in your own journal, or, with no text, read it back.
 
@@ -377,7 +384,7 @@ def register_simple_tools(server: Server) -> None:
     )
     @_attributed
     def mnemos_note(
-        text: str, kind: str, signed_as: str = "", in_reply_to: str = "",
+        text: _Text, kind: str, signed_as: str = "", in_reply_to: str = "",
         ctx: Context | None = None,
     ) -> str:
         """Leave the human a note, in your own words, for them to read when
@@ -458,7 +465,7 @@ def register_simple_tools(server: Server) -> None:
     )
     @_attributed
     def mnemos_capture(
-        content: str,
+        content: _Content,
         context: str = "",
         importance: str | float = "auto",
         impact: str = "",
@@ -584,7 +591,7 @@ def register_simple_tools(server: Server) -> None:
     )
     @_attributed
     def mnemos_correct(
-        correction: str,
+        correction: _Correction,
         target_id: str = "",
         query: str = "",
         action: str = "update",
@@ -659,7 +666,7 @@ def register_simple_tools(server: Server) -> None:
     )
     @_attributed
     def mnemos_reflect(
-        target_id: str, text: str, verdict: str = "", signed_as: str = "",
+        target_id: str, text: _Text, verdict: str = "", signed_as: str = "",
         ctx: Context | None = None,
     ) -> str:
         """Answer something your memory asked you about itself.
