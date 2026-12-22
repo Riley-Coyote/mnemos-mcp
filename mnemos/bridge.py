@@ -172,10 +172,15 @@ class MnemosBridge:
         if not belief_list:
             return "No active beliefs found."
 
+        from .authorship import belief_holder
+
+        holder = belief_holder(self._store.get_meta, self.agent_id)
         lines = []
         for b in belief_list:
             pct = int(b.confidence * 100)
-            lines.append(f"- {b.content} [{b.domain}, {pct}%, {len(b.revision_history)} revisions]")
+            held = holder(b.author_model)
+            lines.append(f"- {b.content} [{b.domain}, {pct}%, {len(b.revision_history)} revisions"
+                         f"{f', held by {held}' if held else ''}]")
         return f"{len(belief_list)} active beliefs:\n\n" + "\n".join(lines)
 
     def consolidate(self, deep: bool = False) -> str:

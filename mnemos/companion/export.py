@@ -53,7 +53,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ..authorship import display_name, model_line
+from ..authorship import (
+    VERSIONS_OWN, display_name, line_name, model_line, version_names, version_names_key, versions_key,
+)
+from ..core.belief import answered_in, began, side_by_side
 from ..simple_scope import MnemosScope, named_in_the_environment, resolve_scope
 from ..store.sqlite_store import RETIRED_REFLECTION_KINDS
 
@@ -217,9 +220,12 @@ class _Reading:
 
     def meta(self, name: str) -> str:
         """One of this scope's introductions as the store keeps it, or ``""``."""
+        return self.kept(f"simple:{self.scope.agent_id}:{self.scope.person_id}:{self.scope.project_scope}:{name}")
+
+    def kept(self, key: str) -> str:
+        """What the store keeps under a key, or ``""``."""
         if not self.has("meta"):
             return ""
-        key = f"simple:{self.scope.agent_id}:{self.scope.person_id}:{self.scope.project_scope}:{name}"
         row = self.c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return (row[0] or "") if row else ""
 
@@ -235,6 +241,17 @@ class _Reading:
         # versions were one mind (``gpt-5``) is read as it is now (``gpt``).
         line = model_line(model) or model.strip().lower()
         return name if line == (model_line(giver) or giver.strip().lower()) else ""
+
+    def each_version(self) -> bool:
+        """Whether each version of a model holds its own beliefs in this memory
+        (``authorship.VERSIONS_OWN``)."""
+        return self.kept(versions_key(self.scope.agent_id)) == VERSIONS_OWN
+
+    def version_names(self) -> dict[str, str]:
+        """The names the versions of a model go by here, in lower case, each with
+        the model that gave it (``authorship.version_names``)."""
+        return {name.lower(): model for name, model in
+                version_names(self.kept(version_names_key(self.scope.agent_id))).items()}
 
     def model(self) -> str:
         """The model that signs this mind's memories: the one that introduced
@@ -368,22 +385,39 @@ class _Reading:
     def beliefs(self) -> list[dict]:
         if not self.has("beliefs"):
             return []
-        out = []
+        out, answers = {}, {}
         for r in self.c.execute(
-                "SELECT content, confidence, created_at, last_revised, revision_history, supporting_engram_ids "
+                "SELECT id, content, confidence, created_at, last_revised, revision_history, supporting_engram_ids, "
+                f"{self.col('beliefs', 'author_model')} "
                 "FROM beliefs WHERE agent_id=? AND superseded_by IS NULL", (self.scope.agent_id,)):
             try:
                 history = json.loads(r["revision_history"] or "[]")
                 supports = json.loads(r["supporting_engram_ids"] or "[]")
             except ValueError:
                 history, supports = [], []
-            out.append({"text": r["content"], "confidence": r["confidence"], "born": r["created_at"],
-                        "revised": r["last_revised"], "revisions": len(history),
-                        "history": [{"at": h.get("timestamp"), "from": h.get("old_confidence"),
-                                     "to": h.get("new_confidence")}
-                                    for h in history[-12:] if isinstance(h, dict)],
-                        "supports": [s for s in supports if isinstance(s, str)]})
-        return out
+            history = [h for h in history if isinstance(h, dict)]
+            answers[r["id"]] = answered_in(str(h.get("reason") or "") for h in history)
+            out[r["id"]] = {"text": r["content"], "model": r["author_model"] or "",
+                            "confidence": r["confidence"], "born": r["created_at"],
+                            "revised": r["last_revised"], "revisions": len(history),
+                            # one that answers another version's begins with saying
+                            # so, which is no change of mind (core.belief.began)
+                            "history": [{"at": h.get("timestamp"), "from": h.get("old_confidence"),
+                                         "to": h.get("new_confidence"),
+                                         "began": began(str(h.get("reason") or ""))}
+                                        for h in history[-12:]],
+                            "supports": [s for s in supports if isinstance(s, str)]}
+        for belief_id, others in side_by_side(answers, self._replaced_by).items():
+            out[belief_id]["beside"] = [
+                {"text": out[other]["text"], "model": out[other]["model"], "differs": differs}
+                for other, differs in others]
+        return list(out.values())
+
+    def _replaced_by(self, belief_id: str) -> str:
+        """The belief written in place of one that isn't held now, or ``""``."""
+        row = self.c.execute("SELECT superseded_by FROM beliefs WHERE id=? AND agent_id=?",
+                             (belief_id, self.scope.agent_id)).fetchone()
+        return (row[0] or "") if row else ""
 
     def handoffs(self) -> list[dict]:
         """The notes the mind left itself. Each conversation keeps one current
@@ -610,13 +644,21 @@ class Exporter:
         home, path = str(Path.home()), str(self.db)
         return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
-    def identity(self, model: str = "", name: str = "") -> dict:
+    def identity(self, model: str = "", name: str = "", each_version: bool = False,
+                 version_names: dict[str, str] | None = None) -> dict:
         """Who this is: the name it was given, else the model that signs its
         memories, named as Mnemos names it. ``agentName`` is the given name
-        alone: memories signed with it are the mind's own, as the model's are."""
+        alone: memories signed with it are the mind's own, as the model's are.
+        Where each version of the model holds its own beliefs (``each_version``)
+        the memory is the line's, so it goes by the line's name, and the page
+        says which version each thing is from. ``version_names`` are those the
+        versions sign with, each with the model behind it."""
+        behind = version_names or {}
+        model = behind.get(model.lower(), model)
+        called = line_name(model_line(model)) if each_version else name or (display_name(model) if model else "")
         return {"agentId": self.scope.agent_id, "model": model, "unfiled": UNFILED in (self.scope.person_id, self.scope.project_scope),
-                "agentName": name,
-                "name": name or (display_name(model) if model else "") or self.scope.agent_id,
+                "agentName": name, "eachVersion": each_version, "versionNames": behind,
+                "name": called or self.scope.agent_id,
                 "person": self.person or None, "personId": self.scope.person_id,
                 "project": self.scope.project_scope, "store": self._store_shown()}
 
@@ -898,7 +940,7 @@ class Exporter:
         try:
             reading = _Reading(conn, self.scope)
             model = reading.model()
-            who = self.identity(model, reading.name(model))
+            who = self.identity(model, reading.name(model), reading.each_version(), reading.version_names())
             journal = reading.journal_rows()
             notes = reading.note_rows()
             asks = reading.questions()

@@ -28,7 +28,10 @@ except ImportError:  # mcp 1.x
 
     MCP_MAJOR = 1
 
-__all__ = ["Context", "MCP_MAJOR", "Server", "client_name", "lowlevel_server", "make_server", "wire", "request_meta"]
+__all__ = [
+    "Context", "MCP_MAJOR", "Server", "client_name", "lowlevel_server", "make_server", "request_meta",
+    "set_instructions", "wire",
+]
 
 
 def make_server(name: str, *, instructions: str, version: str) -> Server:
@@ -45,6 +48,13 @@ def lowlevel_server(server: Server) -> Any:
     """The SDK's low-level server under a high-level one."""
 
     return server._lowlevel_server if MCP_MAJOR >= 2 else server._mcp_server
+
+
+def set_instructions(server: Server, instructions: str) -> None:
+    """What the server tells a client when it connects, from now on. The SDK
+    takes them only when a server is made, before Mnemos knows its memory."""
+
+    lowlevel_server(server).instructions = instructions
 
 
 def wire(model: Any) -> dict[str, Any]:

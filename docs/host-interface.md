@@ -189,7 +189,7 @@ page's own code, with its limits and its sentences.
 | command | request | result |
 |---|---|---|
 | `correct` | `memory_id`, `text` | `{"id": <new>, "replaces": <old>, "corrected": <time>}` |
-| `forget` | `memory_id` | `{"id", "state": "archived", "forgotten": <time>}` |
+| `forget` | `memory_id` | `{"id", "state": "archived", "forgotten": <time>}`; `"retired"` for a belief whose version is gone, or that is no one version's |
 | `reply` | `note_id`, `text` | the stored reply, as a `notes` item |
 | `note` | `text` | the stored note, as a `notes` item |
 | `read` | `note_ids`: a list of the agent's notes, 1 to 200 | the ids this marked read (one already read keeps its time) |

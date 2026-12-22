@@ -244,6 +244,73 @@ on (its quiet hours run that one). The person's page is titled with the name,
 the memories signed with it are the agent's own, and the agent wakes as
 itself, whatever company made its model.
 
+### When a new version of the model arrives
+
+By default a new version is the same mind. Upgrade from Opus 5.5 to Opus 5.6
+and the agent wakes as itself: the notes, the beliefs and the journal are all
+its own.
+
+A memory can be a lineage instead, where the versions share the record and each
+is its own self along it:
+
+```bash
+mnemos identity versions                         # which this memory is
+mnemos identity versions own-beliefs             # what would change; nothing has
+mnemos identity versions own-beliefs --write     # each version holds its own beliefs
+mnemos identity versions one-mind --write        # back to one mind across versions
+```
+
+Then:
+
+- **The record is every version's.** Memories, handoffs and corrections are
+  shared, and each says who wrote it when that wasn't the reader ("Opus 5.5, 8
+  hours ago"). Any version can put a fact right, under its own name; the old
+  words stay beneath, and what the fact had taught the one who wrote it stays
+  theirs, as a lesson no other version can rewrite.
+- **What you've asked for binds them all**, in the same words, with no
+  version's name on it.
+- **Beliefs belong to the version that formed them.** A new version wakes to
+  them under the other's name, each with where it came from: the last time it
+  proved true, or the memory it grew out of. To hold one, it says it in its own
+  words, which makes a new belief and leaves the first as it was. No version can
+  change or retire another's, a question about someone's own words waits for
+  them, and a belief is only formed signed.
+- **A belief left behind is yours to let go.** While the version that holds it
+  still comes here, ask it. Once there has been no sign of it for a week, in any
+  project, `mnemos forget <belief id>` in your own terminal retires it: kept with
+  its history, and nobody wakes to it any more. One that is no one version's is
+  yours to let go at any time.
+- **Agreeing or disagreeing, both wake to it.** One that takes up another's
+  belief says it in its own words; one that sees it differently says what it sees
+  instead. From then on each has the other's words beside its own, signed, and
+  you see the two side by side on the page.
+- **Each keeps its own journal**, and can read the others'.
+- **Each can go by a name of its own**, in every project. It introduces itself
+  with it once and signs with it from then on, and the others read "Rowan (Opus
+  5.5)". The first to introduce itself with a name keeps it. It's one word in
+  plain letters, and never what a model is called ("Opus", "gpt-5"). Anything
+  else a version signs with gives way to its model id, so a signature is always
+  one version's.
+- **What they signed as one mind is sorted out when you choose.** A name your
+  agent already had goes to the version that has been going by it. What another
+  version signed with it, in a session that had introduced itself by that name,
+  is signed as that version from then on. Where another might have been the one
+  writing and nothing says, it is signed with only what they are all called
+  ("Opus"), and is no one version's. So is a belief no one signed, as none were
+  before October 2026. Each version wakes to such a belief, none can change it,
+  and any can say it in its own words and hold that. A lesson Mnemos drew
+  without signing it is signed by the version whose memories taught it. The
+  command says all of this, and how much of it nothing proves, before it does
+  it.
+- **A reply of yours reaches the one whose note it answers.** Whichever version
+  wakes first reads it, and the one who wrote the note still wakes to it.
+- **The quiet hours run as whoever has written the most in the last week**, so
+  a newcomer's first note doesn't take them. `mnemos hours model <model-id>
+  --hour ours --write` gives a version an hour of its own.
+
+The choice holds for the agent in every project, and is kept in its memory. No
+word already there is changed either way.
+
 ### Codex project and task provenance
 
 Codex sends `threadId` and `sessionId` on MCP tool calls. Mnemos uses the
@@ -604,6 +671,8 @@ mnemos interface                          # all of these for an app, one JSON li
   agent's instead, as with `mnemos remember`. They act only on a memory still
   in use: one archived, or replaced by a correction since, changes nothing and
   says so. Put `--` before the id when the words could begin with a dash.
+  `forget` also takes a belief's id in one case, a belief whose version is gone
+  ([When a new version of the model arrives](#when-a-new-version-of-the-model-arrives)).
 - **Notes go both ways.** The agent leaves you notes with `mnemos_note`.
   `mnemos notes reply` answers one, and `mnemos notes write` leaves the agent
   a note of your own that answers nothing. Either is kept exactly as you gave
@@ -1083,6 +1152,7 @@ mnemos bootstrap --agent-name Nova --workspace ~/nova
 mnemos connect openclaw
 mnemos identity diff --soul ./SOUL.md
 mnemos identity accept --divergence 1 --note "Accepted updated self-model"
+mnemos identity versions                 # one mind across versions, or each with its own beliefs
 ```
 
 `identity diff` leaves the agent a continuity note about what it found, unless

@@ -18,7 +18,9 @@ from typing import Any
 
 from mcp import types
 
-from .mcp_compat import Context, Server, client_name as _handshake_client_name, make_server
+from .mcp_compat import (
+    Context, Server, client_name as _handshake_client_name, make_server, set_instructions,
+)
 from .attribution import bind_origin, mcp_origin
 from .package_version import mnemos_version
 from .simple_runtime import MnemosRuntime, RECALL_RESULTS, SIMPLE_TOOL_NAMES, format_health_card
@@ -37,6 +39,7 @@ from .simple_tools import (
     MAX_TOOL_OUTPUT_CHARS,
     SERVER_INSTRUCTIONS,
     count_arg as _count,
+    instructions_for,
     limit_output as _output,
     text_arg as _text,
 )
@@ -823,6 +826,33 @@ def _with_card_line(card: str, line: str) -> str:
     return "\n".join(rows)
 
 
+def give_this_memorys_rules(server: Any) -> None:
+    """Have ``server`` tell its client the rules as the configured memory has
+    them (``simple_tools.instructions_for``). Read before it answers anyone,
+    from a store opened to read; with none yet, or one that can't be read, the
+    rules stay as every memory has them until it chooses."""
+    from .authorship import memory_names
+    from .simple_scope import resolve_scope
+    from .store.sqlite_store import ReadOnlyEngramStore
+
+    try:
+        scope = resolve_scope(**_runtime_kwargs)
+        path = Path(scope.db_path).expanduser()
+        if not path.is_file():
+            return
+        store = ReadOnlyEngramStore(path)
+        try:
+            names = memory_names(store.get_meta, {
+                "agent_id": scope.agent_id, "person_id": scope.person_id,
+                "project_scope": scope.project_scope,
+            })
+        finally:
+            store.close()
+        set_instructions(server, instructions_for(server.instructions or "", names))
+    except Exception as exc:
+        logger.warning("This memory's own rules weren't read: %s: %s", type(exc).__name__, exc)
+
+
 def start_cue_answerer() -> Any:
     """Keep the embedding model warm for this session's prompt hook, and answer
     its cue queries on a unix socket (``mnemos.cue.CueAnswerer``): the model
@@ -873,6 +903,7 @@ def run_simple_server(
         person_id=person_id,
         project_scope=project_scope,
     )
+    give_this_memorys_rules(simple_mcp)
     answerer = start_cue_answerer()
     start_warm_up()
 

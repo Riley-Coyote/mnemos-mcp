@@ -8,7 +8,7 @@
  */
 
 import { SHARED, onlyRead, esc, at, clock, dayKey, dayName, longDay, shortDay, plural, putTo, question, firstLine, opening, titleOf, signedBy, person,
-  forPerson, temperature, tempWord, KIND, ASK, ASK_ORDER, RELATION, trailSentence, modelName, ownSignature } from './words.js';
+  forPerson, temperature, tempWord, KIND, ASK, ASK_ORDER, RELATION, trailSentence, modelName, ownSignature, signer, version, sameVersion } from './words.js';
 
 import { telling, setTelling, canTell, refused } from './tell.js';
 import { herbariumOf, lifeOf, lifeWords, mountLife } from './specimens.js';
@@ -222,17 +222,17 @@ export class Room {
     }
     if (it.type === 'journal') {
       const e = it.e;
-      return `<div class="ev">${t}<div class="b">${kind('Journal', e.mood ? `<span class="aside">${esc(e.mood)}</span>` : '')}${this.entry(e.id, e.text, SHORT)}</div></div>`;
+      return `<div class="ev">${t}<div class="b">${kind('Journal', version(e.model, who) || e.mood ? `<span class="aside">${esc([version(e.model, who), e.mood].filter(Boolean).join(' · '))}</span>` : '')}${this.entry(e.id, e.text, SHORT)}</div></div>`;
     }
     if (it.type === 'note') {
       const n = it.n, mine = n.author === 'agent';
-      return `<div class="ev">${t}<div class="b">${kind(mine ? `A note ${esc(forPerson(who))}` : `From ${esc(person(who))}`, mine ? `<span class="aside">${n.read ? 'read' : 'not yet read'}</span>` : '')}${this.own(n.id, n.text, 'text note', SHORT)}</div></div>`;
+      return `<div class="ev">${t}<div class="b">${kind(mine ? `A note ${esc(forPerson(who))}` : `From ${esc(person(who))}`, mine ? `<span class="aside">${esc([version(n.model, who), n.read ? 'read' : 'not yet read'].filter(Boolean).join(' · '))}</span>` : '')}${this.own(n.id, n.text, 'text note', SHORT)}</div></div>`;
     }
     if (it.type === 'left') {
       // its notes often open with a signature line ("Left by …, date, session …"); preview what comes after it
       const l = it.l, lines = l.text.split('\n').filter((x) => x.trim());
       const lead = lines.length > 1 && /^left by /i.test(lines[0]) ? lines.slice(1).join('\n') : l.text;
-      return `<div class="ev slim">${t}<div class="b">${kind('Note to itself', l.model && !ownSignature(l.model, who) ? `<span class="aside">signed ${esc(modelName(l.model))}</span>` : '')}
+      return `<div class="ev slim">${t}<div class="b">${kind('Note to itself', l.model && (who.eachVersion || !ownSignature(l.model, who)) ? `<span class="aside">signed ${esc(signer(l.model, who))}</span>` : '')}
         <div class="sub one">${esc(firstLine(lead, 200))}</div>
         <details data-key="left-${esc(l.at)}"><summary>Read it</summary><div class="text plain">${esc(l.text)}</div></details></div></div>`;
     }
@@ -241,8 +241,9 @@ export class Room {
       return `<div class="ev">${t}<div class="b">${kind('Answered its memory')}<div class="qline">${esc(question(a.prompt))}</div><div class="text note">${esc(a.answer)}</div></div></div>`;
     }
     if (it.type === 'belief') {
-      const { b, x } = it, up = (x.to ?? 0) > (x.from ?? 0);
-      return `<div class="ev">${t}<div class="b">${kind('Belief', `<span class="aside">${up ? 'held more firmly' : 'held less firmly'} · ${Math.round((x.from ?? 0) * 100)}% → ${Math.round((x.to ?? 0) * 100)}%</span>`)}<div class="text clamp2">${esc(b.text)}</div></div></div>`;
+      const { b, x } = it, up = (x.to ?? 0) > (x.from ?? 0), to = `${Math.round((x.to ?? 0) * 100)}%`;
+      const how = x.began ? [x.began, to] : [up ? 'held more firmly' : 'held less firmly', `${Math.round((x.from ?? 0) * 100)}% → ${to}`];
+      return `<div class="ev">${t}<div class="b">${kind('Belief', `<span class="aside">${esc([version(b.model, who), ...how].filter(Boolean).join(' · '))}</span>`)}<div class="text clamp2">${esc(b.text)}</div></div></div>`;
     }
     if (it.type === 'formed') {
       const list = it.list;
@@ -306,7 +307,7 @@ export class Room {
   rowMeta(m) {
     const heat = this.ctx().heat, { who } = this.ctx();
     const tags = [m.lesson ? 'a lesson' : null, m.standing ? 'standing' : null, m.asked ? 'asked about' : null, m.state === 'dormant' ? 'gone quiet' : null,
-      m.model && !ownSignature(m.model, who) ? modelName(m.model) : null].filter(Boolean);
+      m.model && (who.eachVersion || !ownSignature(m.model, who)) ? signer(m.model, who) : null].filter(Boolean);
     return `${this.isNew(m) ? '<span class="k new"><span class="unread" aria-hidden="true"></span>new</span>' : ''}<span>${shortDay(at(m.born))}</span>${tags.map((x) => `<span class="k2">${esc(x)}</span>`).join('')}${heat && heat(m.id) > 0.05 ? '<span class="warm">warm from its hours</span>' : ''}${m.recalls ? `<span>recalled ${m.recalls}×</span>` : ''}`;
   }
   /* formed since the person was last here */
@@ -375,14 +376,20 @@ export class Room {
   beliefsHTML() {
     const { who, life, mems, byId } = this.ctx();
     if (!life.beliefs.length) return '<p class="empty">No beliefs yet. One forms only when it says yes to a question its memory asks.</p>';
-    return '<p class="note-k">It holds its beliefs in its own words, and lightly. Each rests on a memory you can open.</p>' + life.beliefs.map((b) => {
+    return `<p class="note-k">${who.eachVersion ? 'Each version holds its own beliefs, in its own words, and lightly.' : 'It holds its beliefs in its own words, and lightly.'} Each rests on a memory you can open.</p>` + life.beliefs.map((b) => {
       const id = (b.supports || []).find((s) => byId.has(s)), m = id ? mems[byId.get(id)] : null;
-      const h = b.history || [], down = h.filter((x) => (x.to ?? 0) < (x.from ?? 0)).length, up = h.filter((x) => (x.to ?? 0) > (x.from ?? 0)).length;
-      const rests = !m ? 'resting on no memory in view' : m.model && !ownSignature(m.model, who) ? `rests on a memory ${modelName(m.model)} wrote, a colleague` : 'rests on a memory of its own';
+      const h = (b.history || []).filter((x) => !x.began), down = h.filter((x) => (x.to ?? 0) < (x.from ?? 0)).length, up = h.filter((x) => (x.to ?? 0) > (x.from ?? 0)).length;
+      const rests = !m ? 'resting on no memory in view' : m.model && !ownSignature(m.model, who) ? `rests on a memory ${signer(m.model, who)} wrote, a colleague`
+        : version(m.model, who) && version(b.model, who) && !sameVersion(m.model, b.model, who) ? `rests on a memory ${signer(m.model, who)} wrote` : 'rests on a memory of its own';
       return `<div class="belief"><div class="words">${esc(b.text)}</div><div class="held" aria-hidden="true"><i style="width:${Math.round(b.confidence * 100)}%"></i></div>
-        <div class="sign">Held at ${Math.round(b.confidence * 100)}% · ${esc(rests)}${down ? ` · lowered ${plural(down, 'time')}${up ? ', then raised again' : ''}` : ''}</div>
+        <div class="sign">${who.eachVersion && !b.model ? 'No one signed it · held' : version(b.model, who) ? `Held by ${esc(version(b.model, who))}` : 'Held'} at ${Math.round(b.confidence * 100)}% · ${esc(rests)}${down ? ` · lowered ${plural(down, 'time')}${up ? ', then raised again' : ''}` : ''}</div>
+        ${who.eachVersion ? this.besideHTML(b) : ''}
         ${m ? `<ul class="rows"><li><button class="rowb" data-mem="${esc(m.id)}"><div class="meta"><span>The memory it rests on</span></div><div class="words">${esc(m.content)}</div></button></li></ul>` : ''}</div>`;
     }).join('');
+  }
+  /* what another version of its model makes of a belief: both wake to the two side by side, so the person can see it too */
+  besideHTML(b) {
+    return (b.beside || []).map((o) => `<div class="beside"><span class="label">${o.model ? esc(signer(o.model, this.ctx().who)) : 'Someone who didn’t sign'} ${o.differs ? 'sees it differently' : 'holds this too, in their words'}</span><p>${esc(o.text)}</p></div>`).join('');
   }
   questionsHTML() {
     const { life, byId, mems } = this.ctx(), Q = life.questions;
@@ -403,9 +410,9 @@ export class Room {
       ${answered ? `<span class="label sub-h">Answered, in its words</span><ul class="rows" style="margin-top:var(--s2)">${answered}</ul>` : ''}`;
   }
   journalHTML() {
-    const { life } = this.ctx();
+    const { life, who } = this.ctx();
     if (!life.journal.length) return '<p class="empty">Its journal is empty. It writes there only when something’s there.</p>';
-    return life.journal.map((e) => `<div class="jentry"><div class="meta"><span>${longDay(at(e.at))}, ${clock(at(e.at))}</span><span>${e.written === 'between_sessions' ? 'written between conversations' : 'written in conversation'}</span>${e.mood ? `<span>mood, in its words: ${esc(e.mood)}</span>` : ''}</div>
+    return life.journal.map((e) => `<div class="jentry"><div class="meta">${version(e.model, who) ? `<span class="k">${esc(version(e.model, who))}</span>` : ''}<span>${longDay(at(e.at))}, ${clock(at(e.at))}</span><span>${e.written === 'between_sessions' ? 'written between conversations' : 'written in conversation'}</span>${e.mood ? `<span>mood, in its words: ${esc(e.mood)}</span>` : ''}</div>
       ${this.entry(e.id, e.text)}</div>`).join('');
   }
   /* ---------- notes: what it has to say to you, and what you say back ---------- */
@@ -442,7 +449,7 @@ export class Room {
   }
   threadHTML(list) {
     const { who } = this.ctx();
-    const by = (n) => (n.author === 'agent' ? esc(who.name) : who.person ? esc(who.person) : 'You');
+    const by = (n) => (n.author === 'agent' ? esc(version(n.model, who) || who.name) : who.person ? esc(who.person) : 'You');
     const dot = (n) => n.author === 'agent' && !n.read && !this.seen.has(n.id);
     const head = (n) => `<div class="meta">${dot(n) ? '<span class="unread" role="img" aria-label="new"></span>' : ''}<span class="k">${by(n)}</span>`
       + `<span>${longDay(at(n.at))}, ${clock(at(n.at))}</span>${n.kind === 'pickup' ? '<span>after our hour</span>' : ''}`
@@ -605,7 +612,7 @@ export class Room {
         <dl class="set-facts">
           <dt>Its memory</dt><dd>${esc(who.store || '')}${life.memory?.storeBytes ? ` · ${(life.memory.storeBytes / 1e6).toFixed(0)} MB` : ''}</dd>
           <dt>Memories</dt><dd>${(life.memory?.count || 0).toLocaleString('en-US')} it can reach${life.memory?.states?.archived ? `, ${life.memory.states.archived.toLocaleString('en-US')} let go` : ''}</dd>
-          <dt>Agent</dt><dd>${esc(who.agentId || '')}${who.model ? ` · signs as ${esc(who.name)}` : ''}</dd>
+          <dt>Agent</dt><dd>${esc(who.agentId || '')}${who.eachVersion ? ' · each version signs its own name' : who.model ? ` · signs as ${esc(who.name)}` : ''}</dd>
           <dt>You</dt><dd>${who.person ? esc(who.person) : 'not named: start the page with --person-name, or set MNEMOS_PERSON_NAME'}</dd>
         </dl>
         <p class="set-d set-foot">On this machine only. Nothing here leaves it${life.jev?.on && life.jev?.key ? ', except what Jev is sent, above' : ''}.</p>

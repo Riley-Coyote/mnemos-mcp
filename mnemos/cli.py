@@ -221,7 +221,9 @@ def main(argv: list[str] | None = None) -> int:
             "let a memory go, and when, never its words. In an agent's own shell "
             "(CLAUDECODE or AI_AGENT set), or with --signed-as, it is the agent's forget "
             "instead. An id that is archived, or that a correction has replaced, changes "
-            "nothing and says so.",
+            "nothing and says so. Where each version of a model holds its own beliefs "
+            "(mnemos identity versions), a belief's id works too, once the version that "
+            "held it is gone or when no version signed it.",
         ),
     ):
         p_change = sub.add_parser(name, help=help_text, description=description)
@@ -704,6 +706,24 @@ def main(argv: list[str] | None = None) -> int:
     p_id_accept.add_argument("--note", default="", help="Optional note recorded with the transition")
     p_id_accept.add_argument("--json", action="store_true", help="Emit machine-readable result")
     _scope_options(p_id_accept)
+    p_id_versions = identity_sub.add_parser(
+        "versions",
+        help="Whether an upgraded model is still the same mind here, or each version holds its own beliefs",
+        description=(
+            "What the versions of a model are to each other in this memory. one-mind, which "
+            "every memory is until it chooses: an upgraded model is still itself, and everything "
+            "the last version believed is its own. own-beliefs: one lineage. Every version "
+            "shares the memories, the handoffs and what you've asked for, each line signed by "
+            "the version that wrote it, while each forms its own beliefs and keeps its own "
+            "journal; one takes up another's belief by saying it in its own words. Without a "
+            "choice, it says which this memory is. No word kept is changed either way, and it "
+            "can be changed back."
+        ),
+    )
+    p_id_versions.add_argument("choice", nargs="?", default=None, metavar="own-beliefs|one-mind")
+    p_id_versions.add_argument("--write", action="store_true",
+                               help="Make the change instead of saying what it would be")
+    _scope_options(p_id_versions)
 
     # ── mcp ──
     p_mcp = sub.add_parser("mcp", help="MCP client helpers")
@@ -2183,22 +2203,10 @@ def _hours_changes(plan: dict) -> list[str]:
 
 
 def _for_this_memory(args: argparse.Namespace, *words: str) -> str:
-    """A ``mnemos`` command for this command's memory, as short as it can be:
-    the agent and the store named only where the defaults would reach
-    another."""
-    from .simple_scope import resolve_scope
+    """A ``mnemos`` command for this command's memory (``simple_scope.command_for``)."""
+    from .simple_scope import command_for
 
-    scope = _cli_scope(args)
-    parts = ["mnemos"]
-    try:
-        if scope.agent_id != resolve_scope().agent_id:
-            parts += ["--agent-id", scope.agent_id]
-        own = Path(resolve_scope(agent_id=scope.agent_id).db_path).expanduser().resolve()
-        if Path(scope.db_path).expanduser().resolve() != own:
-            parts += ["--db-path", str(Path(scope.db_path).expanduser())]
-    except Exception:
-        parts += ["--agent-id", scope.agent_id, "--db-path", str(Path(scope.db_path).expanduser())]
-    return shlex.join([*parts, *words])
+    return command_for(_cli_scope(args), *words)
 
 
 def _hours_model(scope) -> dict:
@@ -3523,6 +3531,8 @@ def _change_memory(args: argparse.Namespace, *, correcting: bool) -> int:
     if correcting:
         whose = "as the agent's own words" if agent else "in your words"
         print(f"Corrected, {whose}: {done['id']} replaces {done['replaces']}.")
+    elif done["state"] == "retired":
+        print(f"Let go: nobody wakes to {done['id']} any more. It is kept, with its history.")
     else:
         print(f"Forgotten: {done['id']} is archived, never deleted, and recall won't bring it back.")
     if stale:
@@ -5493,8 +5503,117 @@ def _cmd_identity(args: argparse.Namespace) -> int:
         return run_diff_command(args)
     if getattr(args, "identity_command", None) == "accept":
         return run_accept_command(args)
-    print("Usage: mnemos identity {diff|accept}", file=sys.stderr)
+    if getattr(args, "identity_command", None) == "versions":
+        return _identity_versions(args)
+    print("Usage: mnemos identity {diff|accept|versions}", file=sys.stderr)
     return 1
+
+
+_VERSIONS_ARE = {
+    "one-mind": "every version of a model is one mind here: an upgraded model is still itself, and "
+                "everything the last version believed is its own",
+    "own-beliefs": "each version of a model holds its own beliefs here, and they share the rest: every "
+                   "line says who wrote it, and one takes up another's belief by saying it in its own words",
+}
+
+
+def _identity_versions(args: argparse.Namespace) -> int:
+    """``mnemos identity versions [own-beliefs|one-mind]``: what this memory
+    says its model's versions are to each other (``authorship.VERSIONS``), and
+    the choice of it. Without ``--write`` it says what would change."""
+    from .authorship import (
+        VERSIONS, VERSIONS_ONE, VERSIONS_OWN, display_name, version_names, version_names_key, versions_key,
+    )
+    from .interface.context_packet import settle_names, sign_lessons
+    from .store.sqlite_store import EngramStore, ReadOnlyEngramStore
+
+    scope = _cli_scope(args)
+    path = Path(scope.db_path).expanduser()
+    if not path.exists():
+        return _refuse(f"There is no memory at {path}.")
+    wanted = (args.choice or "").strip().lower()
+    if wanted and wanted not in VERSIONS:
+        return _refuse(f"{args.choice!r} isn't one of them: {' or '.join(VERSIONS)}.")
+    write = bool(args.write) and bool(wanted)
+    store = EngramStore(path) if write else ReadOnlyEngramStore(path)
+    try:
+        key = versions_key(scope.agent_id)
+        was = store.get_meta(key, "") or VERSIONS_ONE
+        was = was if was in VERSIONS else VERSIONS_ONE
+        if not wanted or wanted == was:
+            print(f"{scope.agent_id}: {was}, so {_VERSIONS_ARE[was]}.")
+            if was == VERSIONS_OWN:
+                for name, model in version_names(store.get_meta(version_names_key(scope.agent_id), "")).items():
+                    print(f"  {name} is {display_name(model)}.")
+            if not wanted:
+                other = next(choice for choice in VERSIONS if choice != was)
+                print(f"To change it: {_for_this_memory(args, 'identity', 'versions', other, '--write')}")
+            return 0
+        unsigned = sum(not belief.author_model for belief in store.get_beliefs(scope.agent_id, active_only=True))
+        if not write:
+            print("This would change:")
+            print(f"  {scope.agent_id}: {wanted}, so {_VERSIONS_ARE[wanted]} (was {was})")
+            if wanted == VERSIONS_OWN:
+                named = settle_names(store, scope.agent_id, write=False)
+                _who_wrote_what(named, sign_lessons(store, scope.agent_id, named, write=False), unsigned, would=True)
+            print("No word already there is changed, and it can be changed back.")
+            print("This is a preview: nothing has changed. To do it, add --write.")
+            return 0
+        with store.transaction():
+            store.set_meta(key, wanted)
+            named = settle_names(store, scope.agent_id) if wanted == VERSIONS_OWN else {}
+            lessons = sign_lessons(store, scope.agent_id, named) if wanted == VERSIONS_OWN else 0
+    finally:
+        store.close()
+    print("Done:")
+    print(f"  {scope.agent_id}: {wanted}, so {_VERSIONS_ARE[wanted]}")
+    _who_wrote_what(named, lessons, unsigned if wanted == VERSIONS_OWN else 0)
+    print("Sessions wake this way from now on. Ones already open follow it from their next recall.")
+    return 0
+
+
+def _who_wrote_what(named: dict, lessons: int, beliefs: int, *, would: bool = False) -> None:
+    """Say what becomes of what the versions of a model shared while they were
+    one mind: each name they went by (``context_packet.settle_names``), the lessons
+    no one had signed (``context_packet.sign_lessons``), and the beliefs no one did
+    (``authorship.is_no_ones``)."""
+    from .authorship import display_name, reads_as_a_model
+
+    def signed(count: int) -> str:
+        return "would be signed" if would else "is signed" if count == 1 else "are signed"
+
+    def are(count: int) -> str:
+        return "would be" if would else "is" if count == 1 else "are"
+
+    def it(count: int) -> str:
+        return "it" if count == 1 else "they"
+
+    for name, settled in named.items():
+        if settled.giver:
+            print(f"  {name} {'would be' if would else 'is'} {display_name(settled.giver)}, "
+                  f"and what they signed {name} stays theirs")
+        elif settled.everyones:
+            why = "reads as a model's id" if reads_as_a_model(name) else "is what every version is called"
+            print(f"  {name} {why}, so it {'would be' if would else 'is'} no one's name here")
+        else:
+            print(f"  Nothing here says which version {name} is: the first to introduce itself by that name will be")
+        for other in settled.others:
+            print(f"  What {display_name(other)} signed {name} {signed(1)} {display_name(other)}{'' if would else ' now'}")
+        if settled.no_ones:
+            count = len(settled.no_ones)
+            print(f"  Another version might have signed {count:,} of the things signed {name}, and nothing here says, "
+                  f"so {it(count)} {signed(count)} {settled.line or 'by no one'}, and {are(count)} no one version's")
+        if settled.unsaid and (settled.giver or settled.everyones):
+            stays = f"stay{'s' if settled.unsaid == 1 else ''}"
+            print(f"  Nothing here says which version signed {settled.unsaid:,} of the things signed {name}, "
+                  + (f"and no other is known to have gone by it then, so {it(settled.unsaid)} {stays} theirs"
+                     if settled.giver else f"so {it(settled.unsaid)} {stays} no one version's"))
+    if lessons:
+        print(f"  {lessons:,} lesson{'' if lessons == 1 else 's'} no one had signed {signed(lessons)} by whoever's "
+              f"memories taught {'it' if lessons == 1 else 'them'}")
+    if beliefs:
+        print(f"  {beliefs:,} belief{'' if beliefs == 1 else 's'} no one signed {are(beliefs)} no one version's: "
+              f"each can say {'it' if beliefs == 1 else 'one'} in its own words, and hold that")
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:

@@ -46,7 +46,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import simple_mcp as _simple_mcp
-from .authorship import harness_session, resolve_author_model, session_introduction
+from .authorship import (
+    anothers_lesson, belief_holder, harness_session, memory_names, session_introduction, signs_here,
+)
 from .core.types import EngramKind, SourceType
 from .store.sqlite_store import EngramStore
 from .store.embedding_index import EmbeddingIndex
@@ -525,7 +527,14 @@ def _config_invalidate():
     _config = None
 
 
-def _agent_signature(signed_as: str = "") -> tuple[str, str]:
+def _signs(agent_id: str, declared: str = "", signed_as: str = "") -> str:
+    """The signature for a write in ``agent_id``'s memory (``authorship.signs_here``)."""
+    names = memory_names(_store.get_meta, dict(zip(  # type: ignore
+        ("agent_id", "person_id", "project_scope"), _scoped(agent_id))))
+    return signs_here(names, declared, signed_as=signed_as, models=lambda: _store.signers(agent_id))  # type: ignore
+
+
+def _agent_signature(agent_id: str, signed_as: str = "") -> tuple[str, str]:
     """Who is writing through these tools, by the order the simple tools use.
 
     The model: the write's own ``signed_as``, the operator's
@@ -535,11 +544,11 @@ def _agent_signature(signed_as: str = "") -> tuple[str, str]:
     transcript. Never another session's introduction, never a guess. And
     the harness session. Returns (model, session).
     """
-    declared = session_introduction(_store.get_meta)[0] if _store is not None else ""
+    declared = session_introduction(_store.get_meta)[0]  # type: ignore
     runtime = _simple_mcp._runtime
     if not declared and runtime is not None:
         declared = runtime.session_identity()[0]
-    return resolve_author_model(declared, signed_as=signed_as), harness_session()
+    return _signs(agent_id, declared, signed_as), harness_session()
 
 
 @mcp.tool()
@@ -579,7 +588,7 @@ def mnemos_remember(
     agent_id = _effective_agent_id(agent_id)
     tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
     # The agent's own words, through its own tool.
-    author, session = _agent_signature(signed_as)
+    author, session = _agent_signature(agent_id, signed_as)
 
     engram = _encoder.encode(  # type: ignore
         content=content,
@@ -650,7 +659,7 @@ def mnemos_ingest(
     skip = skip_surprise or (encoding_depth == "shallow")
     override_conf = confidence if confidence > 0.0 else None
     # The agent calls this tool, and what it ingests it chose to keep.
-    author, session = _agent_signature(signed_as)
+    author, session = _agent_signature(agent_id, signed_as)
 
     engram = _encoder.encode(  # type: ignore
         content=content,
@@ -879,7 +888,7 @@ def mnemos_context_packet(
     agent_id, person_id, project_scope = _scoped(agent_id, person_id, project_scope)
     # Who is reading, found as the session-start hook and mnemos_context find
     # it: the packet speaks as its reader only when it knows who that is.
-    reader_model, reader_session = _agent_signature()
+    reader_model, reader_session = _agent_signature(agent_id)
     try:
         workdir = os.getcwd()
     except OSError:
@@ -1019,7 +1028,7 @@ def mnemos_hypomnema_write(
             source=source,
             domain=domain,
             tags=tags,
-            author_model=resolve_author_model(),
+            author_model=_signs(agent_id),
             agent_id=agent_id,
             person_id=person_id,
             project_scope=project_scope,
@@ -1106,7 +1115,7 @@ def mnemos_hypomnema_revise(
     _ensure_store()
     agent_id, person_id, project_scope = _scoped(agent_id, person_id, project_scope)
     try:
-        reviser = resolve_author_model()
+        reviser = _signs(agent_id)
         _store.revise_hypomnema_entry(  # type: ignore
             entry_id,
             content,
@@ -1152,7 +1161,7 @@ def mnemos_hypomnema_supersede(
             agent_id=agent_id,
             person_id=person_id,
             project_scope=project_scope,
-            author_model=resolve_author_model(),
+            author_model=_signs(agent_id),
         )
     except (KeyError, ValueError) as exc:
         return f"Hypomnema supersession failed: {exc}"
@@ -1387,11 +1396,13 @@ def mnemos_beliefs(agent_id: str = "default", domain: str = "") -> str:
     if not beliefs:
         return "No active beliefs found."
 
+    holder = belief_holder(_store.get_meta, agent_id)  # type: ignore
     lines = []
     for b in beliefs:
         pct = int(b.confidence * 100)
         revisions = len(b.revision_history)
-        lines.append(f"- {b.content} [{b.domain}, {pct}%, {revisions} revisions]")
+        held = holder(b.author_model)
+        lines.append(f"- {b.content} [{b.domain}, {pct}%, {revisions} revisions{f', held by {held}' if held else ''}]")
 
     return f"{len(beliefs)} active beliefs:\n\n" + "\n".join(lines)
 
@@ -1444,7 +1455,7 @@ def mnemos_shared(
 
 
 @mcp.tool()
-def mnemos_forget(engram_id: str) -> str:
+def mnemos_forget(engram_id: str, signed_as: str = "") -> str:
     """Archive a specific memory (soft delete).
 
     The memory moves to cold storage. It can be restored via resharpen
@@ -1452,6 +1463,7 @@ def mnemos_forget(engram_id: str) -> str:
 
     Args:
         engram_id: The memory ID to archive.
+        signed_as: Your exact model id, as your system prompt gives it.
     """
     gate = _setup_gate()
     if gate:
@@ -1460,6 +1472,12 @@ def mnemos_forget(engram_id: str) -> str:
     engram = _store.get_engram(engram_id)  # type: ignore
     if engram is None:
         return f"Memory not found: {engram_id}"
+    who = _agent_signature(engram.owner_agent_id, signed_as)[0]
+    theirs = anothers_lesson(engram, who, memory_names(_store.get_meta, {  # type: ignore
+        "agent_id": engram.owner_agent_id, "person_id": engram.person_id, "project_scope": engram.project_scope,
+    }))
+    if theirs:
+        return theirs
 
     _store.archive_engram(engram, reason="user_requested")  # type: ignore
     return f"Archived: {engram_id}\n  Content was: {engram.content[:100]}..."
@@ -1553,6 +1571,7 @@ def run_server(
         person_id=person_id,
         project_scope=project_scope,
     )
+    _simple_mcp.give_this_memorys_rules(mcp)
     # Without it the prompt hook finds memories by their words alone, and its
     # judge, when switched on, shows nothing.
     answerer = _simple_mcp.start_cue_answerer()

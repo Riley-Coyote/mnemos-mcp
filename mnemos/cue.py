@@ -167,6 +167,9 @@ HOOK_BUDGET = 0.7
 HOOK_MARGIN = 0.05
 CONNECT_SECONDS = 0.05
 ANSWER_MARGIN = 0.1
+# Who this session is, for saying whose a memory is, may take until this long
+# before the deadline (``_aside``); past it, every signed line says who.
+READER_MARGIN = 0.05
 ANSWER_SECONDS = 0.35
 
 # How long each of the cue's own reads of the memories (the hook's, the
@@ -722,10 +725,11 @@ def local_day(moment: Any) -> str:
 
 def format_block(lines: Iterable[Mapping[str, Any]]) -> str:
     """The block the hook prints for the model: a heading and one line per
-    memory, or ``""``."""
+    memory, or ``""``. A line with ``by`` says who wrote it (``_signed``)."""
     rows = []
     for line in lines:
         mark = ", lesson" if line.get("lesson") else ""
+        mark += f", by {line['by']}" if line.get("by") else ""
         rows.append(f"- {line['date']}{mark}: {line['text']} ({line['id']})")
     return "\n".join([HEADING, *rows]) if rows else ""
 
@@ -1503,7 +1507,7 @@ def prompt_hook(
     timeout raises ``HookTimeout``, a store locked through a second try
     ``StoreBusy``.
     """
-    from .authorship import clean_session_id
+    from .authorship import clean_session_id, each_version, memory_names
     from .attribution import hook_origin
     from .code_version import MAINTENANCE_CODE_VERSION
     from .store.fts import meaningful_words
@@ -1562,6 +1566,15 @@ def prompt_hook(
             minimum = read_once_more(store.min_code_version, deadline=deadline)
             if minimum is not None and minimum > MAINTENANCE_CODE_VERSION:
                 return ""  # a newer Mnemos has opened this store
+            # Read here, while the store is still this thread's.
+            names = memory_names(store.get_meta, {
+                "agent_id": agent_id, "person_id": person_id, "project_scope": project_scope,
+            })
+            # Who this session is takes a look at its transcript, so it is found
+            # beside the search, and only where a line may need saying whose it is.
+            reader = (
+                _aside(_reader_of(session, store, env)) if each_version(names) else None
+            )
             _check(deadline)
             room = deadline - time.monotonic()
             if judged:
@@ -1614,6 +1627,8 @@ def prompt_hook(
         shown = set(seen["shown"])
         known = set(seen["texts"])
         lines = [line for line in lines if line["id"] not in shown and line["key"] not in known][:CUE_LINES]
+        if reader is not None and lines:
+            lines = _signed(lines, names, reader(deadline - READER_MARGIN))
         _check(deadline)
         block = format_block(lines)
     except HookTimeout:
@@ -1649,6 +1664,39 @@ def prompt_hook(
         # Nothing to show: a silence, or a failure the cue went quiet on.
         seen_file.record((), (), answered=via, failure=failure, because=because)
     return block
+
+
+def _reader_of(session: str | None, store: Any, env: Mapping[str, str]) -> Callable[[], str]:
+    """How to find the model this session is (``authorship.session_reader``).
+    What it introduced itself as is read now, from a store another thread is
+    about to have; the rest waits until it is asked."""
+    from .authorship import session_introduction_key, session_reader
+
+    introduced = store.get_meta(session_introduction_key(session)) if session else None
+    environ = {**env, "CLAUDE_CODE_SESSION_ID": session or ""}
+    return lambda: session_reader(lambda _key: introduced, environ)
+
+
+def _aside(find: Callable[[], str]) -> Callable[[float], str]:
+    """``find``, begun now in a thread of its own. What comes back waits for it
+    until the moment it is given (a ``time.monotonic()`` value), and says ``""``
+    when it isn't there by then or it failed: the cue never waits on it."""
+    found: list[str] = []
+
+    def run() -> None:
+        try:
+            found.append(find())
+        except Exception as exc:
+            log.debug("The cue couldn't tell whose session this is: %s", type(exc).__name__)
+
+    thread = threading.Thread(target=run, name="mnemos-cue-reader", daemon=True)
+    thread.start()
+
+    def answer(by: float) -> str:
+        thread.join(max(0.0, by - time.monotonic()))
+        return found[0] if found else ""
+
+    return answer
 
 
 class _Words:
@@ -1706,8 +1754,24 @@ def _failed(seen_file: SeenFile, kind: str) -> None:
         pass
 
 
+def _signed(lines: list[dict[str, Any]], names: Any, reader: str) -> list[dict[str, Any]]:
+    """The lines as ``reader`` should take them, where each version of a model
+    holds its own beliefs: one that another wrote says who (``by``), and with no
+    reader known, every signed one does. The hook decides it, not the answerer
+    that found the lines, which may be another session's."""
+    from .authorship import called, same_self
+
+    return [
+        {**line, "by": called(line["model"], names)}
+        if line.get("model") and not same_self(line["model"], reader, names) else line
+        for line in lines
+    ]
+
+
 def _valid_lines(lines: Any) -> list[dict[str, Any]]:
     """An answerer's lines, each checked for what the block prints."""
+    from .authorship import clean_model_id
+
     valid = []
     for line in lines if isinstance(lines, list) else []:
         if not isinstance(line, dict):
@@ -1721,6 +1785,7 @@ def _valid_lines(lines: Any) -> list[dict[str, Any]]:
             "key": line["key"], "lesson": bool(line.get("lesson")),
             "similarity": similarity if isinstance(similarity, (int, float)) else None,
             "score": score if isinstance(score, (int, float)) and not isinstance(score, bool) else None,
+            "model": clean_model_id(line.get("model")),
         })
     return valid
 

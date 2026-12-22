@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..authorship import belief_holder
+
 if TYPE_CHECKING:
     from ..store.sqlite_store import EngramStore
 
@@ -86,10 +88,12 @@ class OpenClawExporter:
         # Beliefs section
         beliefs = self._store.get_beliefs(agent_id, active_only=True)
         if beliefs:
+            holder = belief_holder(self._store.get_meta, agent_id)
             lines = []
             for b in beliefs[:10]:
                 pct = int(b.confidence * 100)
-                lines.append(f"- {b.content} [{b.domain}, {pct}%]")
+                held = holder(b.author_model)
+                lines.append(f"- {b.content} [{b.domain}, {pct}%{f', held by {held}' if held else ''}]")
             sections.append("## Beliefs\n" + "\n".join(lines) + "\n")
 
         # Key knowledge (top engrams by accessibility)
@@ -156,10 +160,13 @@ class OpenClawExporter:
         if not beliefs:
             return ""
 
+        holder = belief_holder(self._store.get_meta, agent_id)
         lines = ["# Beliefs\n"]
         for b in beliefs:
             pct = int(b.confidence * 100)
             lines.append(f"## {b.content}")
+            if holder(b.author_model):
+                lines.append(f"- Held by: {holder(b.author_model)}")
             lines.append(f"- Domain: {b.domain}")
             lines.append(f"- Confidence: {pct}%")
             lines.append(f"- Created: {b.created_at[:10]}")

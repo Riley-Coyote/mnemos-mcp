@@ -19,11 +19,11 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from ..authorship import AUTHOR_KINDS
 from ..code_version import MAINTENANCE_CODE_VERSION
@@ -67,6 +67,29 @@ def code_version_first_opened_key(version: int) -> str:
 # once, when the memory is first stored: a later save never changes it.
 VALID_AUTHOR_KINDS = frozenset(AUTHOR_KINDS)
 _AUTHOR_COLUMNS = frozenset({"author_kind", "author_model", "author_session", "origin_json"})
+
+# Where an agent's memory keeps who signed a thing: each table, and its columns
+# for the agent, the signature and the harness session it was written in.
+_SIGNED = (
+    ("engrams", "owner_agent_id", "author_model", "author_session"),
+    ("hypomnema_entries", "agent_id", "author_model", "author_session"),
+    ("journal_entries", "agent_id", "model_id", "session_id"),
+    ("notes", "agent_id", "model_id", "session_id"),
+    ("beliefs", "agent_id", "author_model", "author_session"),
+)
+
+
+class Signed(NamedTuple):
+    """One signed thing in an agent's memory: who by, in which harness session
+    and when, and where it's kept."""
+
+    signature: str
+    session: str
+    at: str
+    table: str
+    id: str
+
+
 # Set, with the counts, once the memories a store held before v12 have been
 # labelled. Its presence is what stops the labelling from running again.
 AUTHORS_LABELED_KEY = "engram_authors_labeled"
@@ -4926,7 +4949,10 @@ class EngramStore:
         """Unanswered reflections worth showing, oldest and least-shown first.
 
         ``names`` is the store's given name (``authorship.declared_names``): a
-        question for a mind's line reaches it when it reads as its name.
+        question for a mind's line reaches it when it reads as its name. Where it
+        says each version holds its own beliefs, a question reaches only the
+        version whose words it is about (``asked_of``), and no one when they are
+        no one version's (``authorship.is_no_ones``).
 
         One shown ``MAX_SURFACINGS`` times unanswered is no longer shown: a
         session that let it pass three times has answered. ``max_surfacings``
@@ -4945,8 +4971,9 @@ class EngramStore:
           answers "the memory is no longer there" — so surfacing one spends the
           agent's turn to reach nothing.
         """
-        from ..authorship import addressed_to
+        from ..authorship import addressed_to, each_version, is_no_ones, same_self
 
+        apart = each_version(names)
         # Whom a question is for is decided here rather than in SQL: a line kept
         # before every maker's versions were one mind (``gpt-5``) is read as
         # one again (``addressed_to``).
@@ -4983,10 +5010,107 @@ class EngramStore:
                 break
             if row["for_model"] and not addressed_to(row["for_model"], reader_model, names):
                 continue
+            if apart and not all(same_self(author, reader_model, names) and not is_no_ones(author, names)
+                                 for author in self.asked_of(row)):
+                continue
             item = dict(row)
             item["excerpt"] = " ".join((item.pop("live_content") or "").split())[:160]
             items.append(item)
         return items
+
+    def authors_of(self, engram_ids: Iterable[str]) -> set[str]:
+        """The models that signed these memories; an unsigned one adds none."""
+        ids = list(engram_ids)
+        marks = ", ".join("?" for _ in ids)
+        return {row[0] for row in self._get_conn().execute(
+            f"SELECT DISTINCT author_model FROM engrams WHERE id IN ({marks}) "
+            "AND COALESCE(author_model, '') != ''", ids,
+        )}
+
+    def taught_by(self, lesson_id: str) -> set[str]:
+        """Who signed the memories a lesson was drawn from; ``""`` for one no one did."""
+        return {row[0] for row in self._get_conn().execute(
+            "SELECT DISTINCT COALESCE(e.author_model, '') FROM connections c "
+            "JOIN engrams e ON e.id = c.source_id WHERE c.target_id = ? AND c.relation = 'distilled_into'",
+            (lesson_id,),
+        )}
+
+    def signatures(self, agent_id: str) -> list[Signed]:
+        """Everything signed in an agent's memory. A table from before
+        signatures has none."""
+        found: list[Signed] = []
+        for table, agent, signature, session in _SIGNED:
+            try:
+                found += [Signed(*row, table, one) for one, *row in self._get_conn().execute(
+                    f"SELECT id, {signature}, COALESCE({session}, ''), COALESCE(created_at, '') FROM {table} "
+                    f"WHERE {agent} = ? AND COALESCE({signature}, '') != ''", (agent_id,),
+                )]
+            except sqlite3.OperationalError:
+                continue
+        return found
+
+    def signers(self, agent_id: str) -> set[str]:
+        """Everyone who has signed something in an agent's memory."""
+        return {thing.signature for thing in self.signatures(agent_id)}
+
+    def sign_apart(self, name: str, things: Mapping[tuple[str, str], str]) -> None:
+        """Sign with its own model id each of ``things`` (by its table and its
+        id, the model that wrote it) that was signed ``name``: a name the versions
+        of a model shared while they were one mind, and is one version's now.
+        Only the signature: no word of it, and nothing else."""
+        with self.transaction() as conn:
+            for table, _agent, signature, _session in _SIGNED:
+                conn.executemany(
+                    f"UPDATE {table} SET {signature} = ? WHERE id = ? AND lower({signature}) = ?",
+                    [(model, one, name.lower()) for (where, one), model in things.items() if where == table],
+                )
+
+    def unsigned_lessons(self, agent_id: str) -> dict[str, list[tuple[str, str]]]:
+        """The agent's lessons no one signed (upkeep drew them so), each with the
+        memories that taught it, by id and signature, the newest last."""
+        taught: dict[str, list[tuple[str, str]]] = {}
+        try:
+            drawn = self._get_conn().execute(
+                "SELECT l.id, e.id, COALESCE(e.author_model, '') FROM engrams l "
+                "JOIN connections c ON c.target_id = l.id AND c.relation = 'distilled_into' "
+                "JOIN engrams e ON e.id = c.source_id "
+                "WHERE l.owner_agent_id = ? AND l.author_kind = 'agent' AND COALESCE(l.author_model, '') = '' "
+                "AND (l.tags LIKE '%\"lesson\"%' OR l.tags LIKE '%\"distilled\"%') ORDER BY e.created_at",
+                (agent_id,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}  # a table from before signatures
+        for lesson, memory, signature in drawn:
+            taught.setdefault(lesson, []).append((memory, signature))
+        return taught
+
+    def sign_unsigned(self, engram_id: str, author_model: str, author_session: str = "") -> None:
+        """Sign a memory that no one signed with who is known to have written its
+        words. One already signed stays as it is (``save_engram``)."""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE engrams SET author_model = ?, author_session = ? "
+                "WHERE id = ? AND COALESCE(author_model, '') = ''",
+                (author_model, author_session, engram_id),
+            )
+
+    def asked_of(self, ask: Mapping[str, Any] | sqlite3.Row) -> set[str]:
+        """Whose words a question is about: the models that signed the belief it
+        asks about again, or the memories it quotes, or the memory it is about.
+        None for a fading fact, which anyone who knows may answer, and for a
+        memory no one signed; ``""`` for a belief no one did, which is no one's to
+        keep or let go. Only a memory where each version holds its own beliefs
+        asks this (``Names.each_version``): what a memory changed, or taught, is
+        its writer's to say."""
+        if ask["kind"] == "fact":
+            return set()
+        prompt = ask["prompt"] or ""
+        again = re.search(r"\[belief:(belief_[A-Za-z0-9]+)\]", prompt)
+        if again:
+            belief = self.get_belief(again.group(1))
+            return {belief.author_model} if belief is not None else set()
+        quoted = re.search(r"\[evidence:([A-Za-z0-9_,]+)\]", prompt)
+        return self.authors_of(quoted.group(1).split(",") if quoted else [ask["target_id"]])
 
     def purge_stale_reflections(self) -> int:
         """Drop unanswered requests whose subject is archived or gone.
@@ -5413,26 +5537,30 @@ class EngramStore:
         person_id: str = "user",
         project_scope: str = "global",
         limit: int = 3,
+        also: Iterable[str] = (),
     ) -> list[dict[str, Any]]:
         """The person's replies, and notes of their own, that have not yet
-        reached the agent's waking packet, oldest first, at most ``limit``. A
+        reached the agent's waking packet, oldest first, at most ``limit``;
+        and those ``also`` names, which reached another reader's. A
         reply comes with the words and the signature of the agent's note it
         answers (``reply_to_text``, ``reply_to_model``); a note of their own
         answers none, and has neither. Reads: delivering one is
         ``mark_replies_delivered``."""
+        also = [str(reply_id) for reply_id in also]
+        marks = ", ".join("?" for _ in also)
         rows = self._rows_if_table(
-            """
+            f"""
             SELECT r.*, n.text AS reply_to_text, n.model_id AS reply_to_model
             FROM notes r
             LEFT JOIN notes n
               ON n.id = r.in_reply_to AND n.agent_id = r.agent_id
              AND n.person_id = r.person_id AND n.project_scope = r.project_scope
             WHERE r.agent_id = ? AND r.person_id = ? AND r.project_scope = ?
-              AND r.author = 'person' AND r.delivered_at IS NULL
+              AND r.author = 'person' AND (r.delivered_at IS NULL OR r.id IN ({marks}))
             ORDER BY r.created_at ASC, r.rowid ASC
             LIMIT ?
             """,
-            (agent_id, person_id, project_scope, max(0, int(limit))),
+            (agent_id, person_id, project_scope, *also, max(0, int(limit))),
         )
         return [dict(row) for row in rows]
 

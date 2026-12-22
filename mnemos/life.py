@@ -53,7 +53,7 @@ import subprocess
 import sys
 import threading
 
-from .authorship import introduced_as, session_introduction_key
+from .authorship import called, each_version, memory_names, same_self
 from .core.engram import _gen_ulid
 from .cue import local_day
 from .setup import state
@@ -299,24 +299,10 @@ def _declared_name(store, scope) -> str:
 
 
 def _introductions(store) -> list[tuple[str, str, str]]:
-    """Every session's introduction this store keeps (under
-    ``authorship.session_introduction_key``), as ``(at, model, name)``."""
-    prefix = session_introduction_key("")
-    try:
-        rows = store._get_conn().execute(
-            "SELECT value FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix),
-        ).fetchall()
-    except Exception:
-        return []
-    found = []
-    for (value,) in rows:
-        model, name = introduced_as(value)
-        try:
-            at = json.loads(value).get("at") or ""
-        except (ValueError, AttributeError):
-            at = ""
-        found.append((at if isinstance(at, str) else "", model, name))
-    return found
+    """What every session this store keeps last introduced itself as: ``(at, model, name)``."""
+    from .interface.context_packet import session_introductions
+
+    return [said[-1] for said in session_introductions(store).values()]
 
 
 def _named_mind(resident, declared, introductions) -> tuple[str, str]:
@@ -357,7 +343,8 @@ def hour_mind(path, scope, *, kind="", config_dir=None, environ=None) -> tuple[s
     Code is set to use (ANTHROPIC_MODEL, ``endpoint_env``); HOUR_MODEL.
 
     The identity is who the hour is: the declared name for a mind that signs
-    with it, else the engine. Whose questions and material the hour is given
+    with it (where each version holds its own beliefs, only when that is the
+    version running), else the engine. Whose questions and material the hour is given
     go by it. Until 2026-10-16 every hour ran Opus 5.5, so a memory that was
     Sonnet's had another model waking in it; until 2026-11-28 a memory that
     was another maker's had no hour at all."""
@@ -367,7 +354,7 @@ def hour_mind(path, scope, *, kind="", config_dir=None, environ=None) -> tuple[s
     store = ReadOnlyEngramStore(path)
     try:
         resident = resident_model(store, scope)
-        name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+        name, introduced, names = _named_resident(store, scope, resident)
     finally:
         store.close()
     engine = ((environ.get("MNEMOS_HOUR_MODEL") or "").strip()
@@ -377,7 +364,26 @@ def hour_mind(path, scope, *, kind="", config_dir=None, environ=None) -> tuple[s
               or ("" if name else resident)
               or endpoint_env(config_dir, environ).get("ANTHROPIC_MODEL", "").strip()
               or HOUR_MODEL)
-    return engine, (name or engine)
+    return engine, _identity(name, engine, names)
+
+
+def _named_resident(store, scope, resident) -> tuple[str, str, dict[str, str]]:
+    """``_named_mind`` for this memory's resident, and what the memory says about
+    who is who. Where each version of a model holds its own beliefs, a name's
+    model is the version that goes by it, whoever introduced itself with it
+    since."""
+    name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+    names = _names(store, scope)
+    return name, getattr(names, "givers", {}).get(name.lower()) or introduced, names
+
+
+def _identity(name, engine, names) -> str:
+    """Who an hour run by ``engine`` is: the resident's ``name``, for a mind that
+    signs with one, else the engine. Where each version of a model holds its own
+    beliefs, a name is one version's, and an hour another runs isn't it."""
+    if name and each_version(names) and not same_self(name, engine, names):
+        return engine
+    return name or engine
 
 
 # What a Codex dream says when there's no model to run it as (``codex_mind``).
@@ -410,20 +416,20 @@ def codex_mind(path, scope, *, model=None, environ=None, kept=None) -> tuple[str
     store = ReadOnlyEngramStore(path)
     try:
         resident = resident_model(store, scope)
-        name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+        name, introduced, names = _named_resident(store, scope, resident)
     finally:
         store.close()
     chosen = ((model or "").strip() or (environ.get("MNEMOS_HOUR_MODEL") or "").strip()
               or (state.hour_runner(scope["agent_id"])["model"] if kept is None else kept))
     if chosen:
-        return chosen, name or chosen, ""
+        return chosen, _identity(name, chosen, names), ""
     own = introduced if name else resident
     if not own:
         return "", "", CODEX_NO_MODEL
     if is_claude(own):
         return "", "", (f"This memory is mostly {own}'s; choose a Codex --model explicitly "
                         "(mnemos hours runner codex --model <model-id> --write).")
-    return own, name or own, ""
+    return own, _identity(name, own, names), ""
 
 
 def _unreached(engine, env) -> str:
@@ -435,32 +441,41 @@ def _unreached(engine, env) -> str:
 
 
 def _names(store, scope) -> dict[str, str]:
-    """The store's given name as the question list reads it
-    (``authorship.declared_names``), or ``{}``: an hour of a named mind reads
-    as its name, and a question kept for the line it runs on is its to answer
-    in its hours as in its sessions. Never fails."""
-    from .authorship import declared_names
+    """What the memory says about who is who (``authorship.memory_names``): an
+    hour of a named mind reads as its name, and a question kept for the line it
+    runs on is its to answer in its hours as in its sessions. Never fails."""
+    return memory_names(store.get_meta, scope)
 
-    prefix = f"simple:{scope['agent_id']}:{scope['person_id']}:{scope['project_scope']}"
-    try:
-        return declared_names(store.get_meta(f"{prefix}:agent_name", "") or "",
-                              store.get_meta(f"{prefix}:agent_name_model", "") or "")
-    except Exception:
-        return {}
+
+def _signed(rows, model, names, *, standing=frozenset()) -> list[dict]:
+    """What an hour reads of the memory, each row another wrote with who did
+    (``by``), where each version of a model holds its own beliefs: the day is
+    every version's, and only some of it is this one's. What the person asked
+    for (the ids in ``standing``) carries no one's name. As it was, elsewhere."""
+    if not each_version(names):
+        return rows
+    signed = []
+    for row in rows:
+        author = row.get("author_model") or row.get("model_id") or ""
+        theirs = author and row["id"] not in standing and not same_self(author, model, names)
+        signed.append({**row, "by": called(author, names)} if theirs else row)
+    return signed
 
 
 def _gather(kind, path, since, scope, model=HOUR_MODEL):
     store = ReadOnlyEngramStore(path)
     try:
-        handoffs = store.handoffs_since(since, **scope)
+        names = _names(store, scope)
+        handoffs = _signed(store.handoffs_since(since, **scope), model, names)
         # A note left before the last hour may still be waiting for the person:
         # either hour may leave one, and our hour is for leaving one.
-        notes = store.list_notes(**scope, unread=True, limit=NOTE_LINES)
+        notes = _signed(store.list_notes(**scope, unread=True, limit=NOTE_LINES), model, names)
         if kind == "ours":
-            return handoffs, store.agent_captures_since(since, **scope), [], [], notes
-        questions = store.pending_reflections(**scope, limit=10_000, reader_model=model,
-                                              names=_names(store, scope))
-        return handoffs, [], questions, store.journal_entries(**scope, limit=1), notes
+            standing = {row["id"] for row in store.standing_engrams(**scope)} if each_version(names) else ()
+            captures = _signed(store.agent_captures_since(since, **scope), model, names, standing=standing)
+            return handoffs, captures, [], [], notes
+        questions = store.pending_reflections(**scope, limit=10_000, reader_model=model, names=names)
+        return handoffs, [], questions, _signed(store.journal_entries(**scope, limit=1), model, names), notes
     finally:
         store.close()
 
@@ -473,12 +488,15 @@ def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes,
     words = words_path.read_text().rstrip() if words_path.exists() else BOOTSTRAP[kind]
     if online is not None:
         words += "\n\n" + (ONLINE_LINE if online else OFFLINE_LINE)
+    def by(item) -> str:
+        return f"{item['by']} · " if item.get("by") else ""
+
     sections = ["What's waiting"]
     for title, items, limit in (("Handoffs", handoffs, HANDOFF_LINES),
                                 ("Captures", captures, CAPTURE_LINES)):
         if items:
             lines = [f"{title} since {_minute(since)}"]
-            lines.extend(f"- {_minute(item['created_at'])} · {_line(item['content'])} [{item['id']}]"
+            lines.extend(f"- {_minute(item['created_at'])} · {by(item)}{_line(item['content'])} [{item['id']}]"
                          for item in items[:limit])
             if len(items) > limit:
                 lines.append(f"- and {len(items) - limit} more")
@@ -493,11 +511,13 @@ def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes,
             lines.append(f"- and {len(questions) - QUESTION_LINES} more")
         sections.append("\n".join(lines))
     if notes:
-        lines = ["Notes you already left, not yet read (for context only)"]
-        lines.extend(f"- {_minute(note['created_at'])} · {_line(note['text'])}" for note in notes)
+        whose = "Notes already left" if any(note.get("by") for note in notes) else "Notes you already left"
+        lines = [f"{whose}, not yet read (for context only)"]
+        lines.extend(f"- {_minute(note['created_at'])} · {by(note)}{_line(note['text'])}" for note in notes)
         sections.append("\n".join(lines))
     if latest:
-        sections.append(f"Latest journal entry, {_minute(latest[0]['created_at'])}\n"
+        wrote = f", {latest[0]['by']}'s" if latest[0].get("by") else ""
+        sections.append(f"Latest journal entry{wrote}, {_minute(latest[0]['created_at'])}\n"
                         f"- {_line(latest[0]['text'])} [{latest[0]['id']}]")
     if len(sections) == 1:
         sections.append("Nothing.")
@@ -531,7 +551,8 @@ def _words_of(store, engram_id) -> tuple[str, str]:
 
 def _dream_material(path, since, scope, model, said) -> dict:
     """What a dream is given, read only. What's fading, oldest asked first; what
-    keeps coming back; every belief, and those asked whether they still hold;
+    keeps coming back; every belief (its own version's, where each holds its
+    own), and those asked whether they still hold;
     what came in since the last dream, newest first; and new memories beside
     older ones that rhyme (``_rhymes``). Questions a session stopped asking,
     after three showings unanswered, come too: the dream is the time set aside
@@ -539,9 +560,9 @@ def _dream_material(path, since, scope, model, said) -> dict:
     asked once more, in its own time, and then let go."""
     store = ReadOnlyEngramStore(path)
     try:
+        names = _names(store, scope)
         asked = [q for q in store.pending_reflections(**scope, limit=10_000, reader_model=model,
-                                                       max_surfacings=sys.maxsize,
-                                                       names=_names(store, scope))
+                                                       max_surfacings=sys.maxsize, names=names)
                  if q["id"] not in said]
 
         def given(kind, limit, newest=False):
@@ -557,7 +578,8 @@ def _dream_material(path, since, scope, model, said) -> dict:
         try:
             beliefs = [{"id": b.id, "content": " ".join((b.content or "").split()),
                         "confidence": b.confidence}
-                       for b in store.get_beliefs(scope["agent_id"], active_only=True)]
+                       for b in store.get_beliefs(scope["agent_id"], active_only=True)
+                       if not each_version(names) or same_self(b.author_model, model, names)]
         except Exception:
             beliefs = []
         material = {

@@ -170,17 +170,13 @@ def hours_via(config_dir=None, environ=None) -> str:
         return ""
 
 
-# Claude Code's own names for Claude's models (``is_claude``).
-_CLAUDE_ALIASES = ("opus", "sonnet", "haiku", "fable", "opusplan", "best", "default")
-
-
 def is_claude(model: str) -> bool:
     """Whether a model id names one of Claude's models, by its id or by Claude
     Code's own names for them (``opus``, ``sonnet``, ...)."""
     model = (model or "").strip().lower()
-    from ..authorship import model_line
+    from ..authorship import CLAUDE_ALIASES, model_line
 
-    return "claude" in model or model_line(model) in _CLAUDE_ALIASES
+    return "claude" in model or model_line(model) in CLAUDE_ALIASES
 
 
 def hours_cost(via: str, *, whose: str = "your", thinks: str = "the agent thinks") -> str:

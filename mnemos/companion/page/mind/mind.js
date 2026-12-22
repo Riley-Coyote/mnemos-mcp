@@ -25,7 +25,7 @@ import { Tissue } from '../engine/tissue.js';
 import { Room, parseRoute } from '../shared/room.js';
 import { nameRegions } from '../shared/regions.js';
 import { esc, at, clock, longDay, shortDay, ago, plural, words, firstLine, titleOf, temperature, tempWord, KIND, KIND_LONG, trailSentence,
-  forPerson, modelName, AGENT, withAgent, visit, sinceThen, waiting } from '../shared/words.js';
+  forPerson, modelName, version, AGENT, withAgent, visit, sinceThen, waiting } from '../shared/words.js';
 import { tell, telling } from '../shared/tell.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1307,10 +1307,10 @@ function spreadHTML(h) {
   const page = entries.length
     ? entries.map((e) => { const { title, body } = titleOf(e.text);
         return `<article class="entry"><h3 class="title">${esc(title)}</h3>${body ? `<div class="text">${esc(body)}</div>` : ''}
-        <div class="by">its journal · ${clock(at(e.at))}${e.mood ? ` · mood, in its words: ${esc(e.mood)}` : ''}</div></article>`; }).join('')
+        <div class="by">${version(e.model, who) ? `${esc(version(e.model, who))}’s` : 'its'} journal · ${clock(at(e.at))}${e.mood ? ` · mood, in its words: ${esc(e.mood)}` : ''}</div></article>`; }).join('')
     : `<p class="none">It wrote nothing in its journal this hour${h.refused?.some((r) => /journal/.test(r)) ? ': the journal was refused to it' : ''}. An hour that ends in silence is still its own.</p>`;
   const letters = h.notes.map((n) => `<div class="letter"><span class="label">A note ${esc(forPerson(who))}${n.kind ? ` · ${esc(n.kind)}` : ''}</span>
-    <div class="text">${esc(n.text)}</div><div class="by">${esc(who.name)} · ${clock(at(n.at))}${h.practice ? ' · written in practice, so it stays in the copy' : ''}</div></div>`).join('');
+    <div class="text">${esc(n.text)}</div><div class="by">${esc(version(n.model, who) || who.name)} · ${clock(at(n.at))}${h.practice ? ' · written in practice, so it stays in the copy' : ''}</div></div>`).join('');
   return `<div class="spread"><div class="page">${page}</div><div class="plates">${made.map((f) => plateHTML(f, h)).join('')}${letters}</div></div>`;
 }
 function headHTML(h, first) {
