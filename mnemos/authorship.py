@@ -398,12 +398,18 @@ def _last_assistant_model(path: Path) -> str:
 
 # ``--model claude-opus-5-5`` or ``--model=claude-opus-5-5`` in a launch line.
 _LAUNCH_MODEL = re.compile(r"(?:^|\s)--model(?:=|\s+)(\S+)")
+# The Claude desktop app has started sessions another way since December 2026:
+# the launch line says only this flag, and the flags themselves are a JSON list
+# in this variable of Claude Code's own process. Its hooks don't inherit it.
+_ARGS_IN_ENVIRONMENT = "--args-from-env"
+_ARGS_VARIABLE = "CLAUDE_CODE_ARGS_FROM_ENV"
 
 
 def launch_model(
     environ: Mapping[str, str] | None = None,
     *,
     command_line: Callable[[int], str | None] | None = None,
+    environment_args: Callable[[int], list[str]] | None = None,
 ) -> str:
     """The model the Claude Code session running this hook was launched with,
     if its launch line names one.
@@ -412,7 +418,8 @@ def launch_model(
     Code's payload doesn't name the model on a fresh start, so nothing else can
     say who is about to read the packet. Claude Code gives its hooks
     ``CLAUDE_PID``, its own process, and the Claude desktop app launches every
-    session with ``--model <id>``; the launch line says which model runs it.
+    session with ``--model <id>``; the launch line says which model runs it, or
+    says the flags are in that process's environment (``_environment_args``).
     Only a model Mnemos can name counts: an alias such as ``opus`` or
     ``opus[1m]`` names no particular model and returns ``""``, as does no
     ``CLAUDE_PID`` (not a Claude Code hook) or any failure. A later ``/model``
@@ -424,23 +431,68 @@ def launch_model(
     pid = (env.get("CLAUDE_PID") or "").strip()
     if not pid.isdigit() or int(pid) <= 1 or os.name == "nt":
         return ""
-    args = (command_line or _command_line)(int(pid))
-    match = _LAUNCH_MODEL.search(args or "")
-    if not match:
+    args = (command_line or _command_line)(int(pid)) or ""
+    match = _LAUNCH_MODEL.search(args)
+    if match:
+        named = match.group(1).strip("'\"")
+    elif _ARGS_IN_ENVIRONMENT in args.split():
+        named = _model_flag((environment_args or _environment_args)(int(pid)))
+    else:
         return ""
-    model = clean_model_id(match.group(1).strip("'\""))
+    model = clean_model_id(named)
     return model if model and display_name(model) != model else ""
+
+
+def _model_flag(args: list[str]) -> str:
+    """The value of ``--model`` among launch flags, or ``""``. Each flag is read
+    as itself: a settings or prompt flag that mentions ``--model`` names none."""
+
+    for index, arg in enumerate(args):
+        if arg.startswith("--model="):
+            return arg.partition("=")[2]
+        if arg == "--model" and index + 1 < len(args):
+            return args[index + 1]
+    return ""
+
+
+def _environment_args(pid: int) -> list[str]:
+    """The launch flags a Claude Code process carries in its environment
+    (``_ARGS_VARIABLE``), or ``[]``. That environment holds the person's keys
+    too, so this reads the one variable and lets the rest go: nothing of it is
+    kept, logged or raised."""
+
+    proc = Path(f"/proc/{pid}/environ")
+    try:
+        if proc.exists():
+            environment = proc.read_bytes().decode("utf-8", "replace").replace("\0", "\n")
+        else:
+            environment = _ps(["-Eww", "-o", "command="], pid) or ""
+    except OSError:
+        return []
+    # A flag's own text can hold the variable's name too, so only what reads as
+    # a list after it is the flags.
+    for found in re.finditer(rf"{_ARGS_VARIABLE}=(?=\[)", environment):
+        try:
+            args = json.JSONDecoder().raw_decode(environment, found.end())[0]
+        except (ValueError, RecursionError):
+            continue
+        return [arg for arg in args if isinstance(arg, str)]
+    return []
 
 
 def _command_line(pid: int) -> str | None:
     """A process's command line, from ``ps``; ``None`` on failure."""
 
+    return _ps(["-o", "args="], pid)
+
+
+def _ps(options: list[str], pid: int) -> str | None:
     import subprocess
 
     try:
         done = subprocess.run(
-            ["ps", "-o", "args=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=2,
+            ["ps", *options, "-p", str(pid)],
+            capture_output=True, text=True, errors="replace", timeout=2,
         )
     except (OSError, subprocess.SubprocessError):
         return None

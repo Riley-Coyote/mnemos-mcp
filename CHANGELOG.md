@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the
+  model on Claude Code's launch line, so a new session there woke as a reader no one had named.
+  Mnemos now reads the model where the app puts it.
 - **A quiet hour leaves your replies for the conversation.** A reply to one of the agent's notes
   was shown to the next hour that woke fully, and showing it marked it delivered, so the session
   it was written for never saw it. Hours now leave replies alone, as they already left the notes
