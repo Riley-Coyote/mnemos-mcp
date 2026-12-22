@@ -1002,18 +1002,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="Make the change instead of saying what it would be")
     _p = hours_sub.add_parser(
         "model",
-        help="Choose the model the hours run, for every agent on this machine, or auto",
+        help="Choose the model the hours run, for every agent on this machine or for one hour, or auto",
         description=(
             "The model the quiet hours give Claude Code (its --model), kept as life.model in "
             "~/.mnemos/config.json. auto takes the choice out: then each hour runs its memory's "
             "own model (for a mind with a name, the one it last introduced itself with), else "
             "the model your Claude Code is set to use. MNEMOS_HOUR_MODEL in the environment "
-            "still comes first. A model that isn't Claude needs Claude Code pointed at its "
+            "still comes first. With --hour, the choice is this agent's, for that one hour, and "
+            "comes before life.model. A model that isn't Claude needs Claude Code pointed at its "
             "endpoint (SETUP.md, \"Quiet hours with any model\")."
         ),
     )
     _scope_options(_p)
     _p.add_argument("model", metavar="MODEL", help="A model id, as Claude Code's --model takes it, or auto")
+    _p.add_argument("--hour", dest="one_hour", default=None, metavar="HOUR",
+                    help="Only this agent's one hour: mine, ours or dream")
     _p.add_argument("--write", action="store_true",
                     help="Make the change instead of saying what it would be")
     _p = hours_sub.add_parser(
@@ -2241,6 +2244,7 @@ def _hours_report(args: argparse.Namespace) -> dict:
         "choice": _state.hours_choice(scope.agent_id),
         "answered_at": _state.answered_at(scope.agent_id),
         "model": _hours_model(scope),
+        "hour_models": _state.hour_models(scope.agent_id),
         "hours_via": _state.hours_via(),
     }
 
@@ -2273,6 +2277,10 @@ def _hours_print(args: argparse.Namespace, report: dict) -> None:
               f"Claude Code: {_for_this_memory(args, 'hours', 'runner', 'claude-code', '--write')}).")
     if report.get("model"):
         print(_hours_model_line(args, report["model"], report.get("runner", "claude-code")))
+        for kind, model in ({} if codex else report.get("hour_models") or {}).items():
+            back = _for_this_memory(args, "hours", "model", "auto", "--hour", kind, "--write")
+            name = HOUR_NAMES[kind]
+            print(f"  {name[0].upper() + name[1:]} runs {model}; you chose it (back to the line above: {back})")
     cost = CODEX_DREAM if codex else _state.hours_cost(report.get("hours_via", ""))
     print(cost[0].upper() + cost[1:] + ".")
     if report["scheduler"] == "unsupported":
@@ -2494,6 +2502,8 @@ def _hours_set_model(args: argparse.Namespace, *, write: bool) -> int:
     elif clean_model_id(wanted) != wanted:
         return _refuse(f"{args.model!r} isn't a model id (one like claude-opus-5-5 or "
                        "deepseek-v4.1-flash), or auto.")
+    if getattr(args, "one_hour", None):
+        return _hours_set_one_model(args, wanted, write=write)
     was = _state.configured_hour_model()
     said = wanted or "auto (each hour runs its memory's own model)"
     if wanted == was:
@@ -2511,10 +2521,45 @@ def _hours_set_model(args: argparse.Namespace, *, write: bool) -> int:
         return _refuse(f"The hours' model couldn't be changed: {exc}.")
     print("Done:")
     print(f"  {change}")
-    if wanted and not _state.is_claude(wanted) and not _state.hours_via():
+    _say_if_unreached(wanted)
+    return 0
+
+
+def _say_if_unreached(model: str) -> None:
+    """That a model chosen for an hour can't be reached yet, when it can't."""
+    if model and not _state.is_claude(model) and not _state.hours_via():
         print("  It isn't a Claude model, and your Claude Code has no endpoint set for it: point "
               "Claude Code at the model's endpoint (ANTHROPIC_BASE_URL and its key, in the env "
               "of ~/.claude/settings.json), as SETUP.md's \"Quiet hours with any model\" says.")
+
+
+def _hours_set_one_model(args: argparse.Namespace, wanted: str, *, write: bool) -> int:
+    """``mnemos hours model <model-id>|auto --hour <hour>``: the model one of
+    this agent's hours runs, kept with that hour's other settings. A memory
+    several versions of a model share can give each its own hour."""
+    kinds, wrong = _named_hours([args.one_hour])
+    if wrong:
+        return _refuse(wrong)
+    if len(kinds) != 1:
+        return _refuse("--hour names just one hour: mine, ours or dream.")
+    [kind] = kinds
+    agent_id = _cli_scope(args).agent_id
+    was = _state.hour_models(agent_id).get(kind, "")
+    said = wanted or "auto (whatever the others run)"
+    if wanted == was:
+        print(f"Nothing would change: the model {HOUR_NAMES[kind]} runs is already {said}.")
+        return 0
+    change = f"the model {HOUR_NAMES[kind]} runs, for {agent_id}: {said} (was {was or 'auto'})"
+    if not write:
+        print("This would change:")
+        print(f"  {change}")
+        print("This is a preview: nothing has changed. To do it, add --write.")
+        return 0
+    if not _state.record_hour(agent_id, kind, model=wanted):
+        return _refuse("The hour's model couldn't be kept.")
+    print("Done:")
+    print(f"  {change}")
+    _say_if_unreached(wanted)
     return 0
 
 

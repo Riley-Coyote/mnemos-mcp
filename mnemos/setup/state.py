@@ -438,11 +438,13 @@ def record_hour_runner(agent_id: str, runner: str, model: str | None = None) -> 
 
 def record_hour(
     agent_id: str, kind: str, *, at=None, minutes: int | None = None, online: bool | None = None,
+    model: str | None = None,
 ) -> bool:
     """Keep one hour's settings: when it starts (``at``, "HH:MM" or (hour,
-    minute)), how long it may last (``minutes``) and whether it may go online
-    (``online``; a dream never may). What isn't given stays as it was. Raises
-    ValueError for a setting no hour can have."""
+    minute)), how long it may last (``minutes``), whether it may go online
+    (``online``; a dream never may) and the model it runs (``model``; ``""``
+    takes that out). What isn't given stays as it was. Raises ValueError for a
+    setting no hour can have."""
     if kind not in HOUR_KINDS:
         raise ValueError(f"There's no hour called {kind!r}.")
     if at is not None:
@@ -464,6 +466,10 @@ def record_hour(
             hour["minutes"] = minutes
         if online is not None and kind in ONLINE_KINDS:
             hour["online"] = bool(online)
+        if model:
+            hour["model"] = model
+        elif model is not None:
+            hour.pop("model", None)
         hours[kind] = hour
         kept["hours"] = hours
 
@@ -570,6 +576,16 @@ def configured_minutes(kind: str) -> int | float | None:
             f"life.minutes.{kind} in Mnemos's config needs a number of minutes above zero, not {value!r}."
         )
     return int(number) if number.is_integer() else number
+
+
+def hour_models(agent_id: str) -> dict[str, str]:
+    """The model the person chose for one of this agent's hours alone, by hour;
+    an hour with none of its own isn't in it. Kept with that hour's other
+    settings, so scheduling the hours again never loses it. It comes before the
+    machine's ``life.model`` (``life.hour_mind``)."""
+    kept = _kept(agent_id)
+    chosen = {kind: _recorded(kept, kind).get("model") for kind in HOUR_KINDS}
+    return {kind: model.strip() for kind, model in chosen.items() if isinstance(model, str) and model.strip()}
 
 
 def _config_file() -> Path:

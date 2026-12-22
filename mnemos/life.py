@@ -194,15 +194,16 @@ HANDOFF_KEPT = {
 }
 
 
-def hand_off_model(path, scope, model=None) -> str:
+def hand_off_model(path, scope, model=None, kind="") -> str:
     """The model whose memory this is, for a hand-off: the one named for it
     (``mnemos life --model``), else the person's own choice
-    (MNEMOS_HOUR_MODEL), else the memory's resident, else ``""``: any model
-    can take an hour handed to it.
+    (MNEMOS_HOUR_MODEL, then the one kept for this ``kind`` of hour), else the
+    memory's resident, else ``""``: any model can take an hour handed to it.
     The questions an hour gives are the ones asked of that model line. Inside
     Hermes the choice is the speaking profile's, asked of Hermes, never the
     gateway's own environment (``named_in_the_environment``)."""
-    chosen = (model or "").strip() or named_in_the_environment("MNEMOS_HOUR_MODEL").strip()
+    chosen = ((model or "").strip() or named_in_the_environment("MNEMOS_HOUR_MODEL").strip()
+              or state.hour_models(scope["agent_id"]).get(kind, ""))
     if chosen:
         return chosen
     from .interface.context_packet import resident_model
@@ -340,14 +341,15 @@ def _named_mind(resident, declared, introductions) -> tuple[str, str]:
     return name, max(given)[1] if given else ""
 
 
-def hour_mind(path, scope, *, config_dir=None, environ=None) -> tuple[str, str]:
+def hour_mind(path, scope, *, kind="", config_dir=None, environ=None) -> tuple[str, str]:
     """Who an hour is and what runs it: ``(engine, identity)``. Never a
     refusal for which company made the model: Mnemos is anyone's, and Claude
     Code runs any model an Anthropic-compatible endpoint serves.
 
     The engine, the model id given to ``--model``, is the first of: the
     person's choice (MNEMOS_HOUR_MODEL, a host app's for the one hour it runs;
-    then ``life.model`` in Mnemos's config, ``mnemos hours model``); for a
+    then the one kept for this agent's ``kind`` of hour, ``mnemos hours model
+    --hour``; then ``life.model`` in Mnemos's config, ``mnemos hours model``); for a
     mind that signs with its name (the memory's resident is the name it
     declared, ``_named_mind``), the model its newest introduction under that
     name gave; the resident itself, the model line that signed most of
@@ -369,6 +371,7 @@ def hour_mind(path, scope, *, config_dir=None, environ=None) -> tuple[str, str]:
     finally:
         store.close()
     engine = ((environ.get("MNEMOS_HOUR_MODEL") or "").strip()
+              or state.hour_models(scope["agent_id"]).get(kind, "")
               or state.configured_hour_model()
               or introduced
               or ("" if name else resident)
@@ -1304,7 +1307,7 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out, model=None) -
             return {"status": "failed", "reason": f"There is no memory store at {live}."}
         records = _records(records_path)
         since = since_for(kind, records)
-        model = hand_off_model(live, scope, model)
+        model = hand_off_model(live, scope, model, kind)
         prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
         print(f"Dry run · {kind} hour · hand-off · nothing recorded", file=out)
         print(f"Store: {live}", file=out)
@@ -1339,7 +1342,7 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out, model=None) -
             if not live.exists():
                 record.update(status="failed", reason=f"There is no memory store at {live}.")
                 return record
-            model = hand_off_model(live, scope, model)
+            model = hand_off_model(live, scope, model, kind)
             record["model"] = model
             prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
             record["waiting"] = waiting
@@ -1549,7 +1552,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             return _codex_dry_run(kind, resolved=resolved, scope=scope, live=live, hours=hours,
                                   records=records, since=since, store_copy=store_copy,
                                   config_dir=config_dir, model=chosen, out=out)
-        model, identity = hour_mind(live, scope, config_dir=config_dir)
+        model, identity = hour_mind(live, scope, kind=kind, config_dir=config_dir)
         online = hour_online(resolved.agent_id, kind)
         prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, identity,
                                                       resolved.agent_id, records,
@@ -1649,7 +1652,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
                 # Codex's exec events don't say which model served the run.
                 record["model_verified"] = False
             else:
-                model, identity = hour_mind(store, scope, config_dir=config_dir)
+                model, identity = hour_mind(store, scope, kind=kind, config_dir=config_dir)
             record["model"] = model
             if identity != model:
                 record["as"] = identity

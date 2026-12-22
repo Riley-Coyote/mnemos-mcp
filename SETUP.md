@@ -355,8 +355,9 @@ with, and wakes as its name.
    an hour's files or its record, and the hour's shell can't see it.
 2. Optionally, choose the model the hours run, for every agent on this
    machine: `mnemos hours model <model-id> --write` (`mnemos hours model auto
-   --write` goes back to each memory's own). `mnemos hours` shows the model,
-   and the endpoint by its host.
+   --write` goes back to each memory's own), or for one hour of this agent's,
+   with `--hour mine`, `ours` or `dream`. `mnemos hours` shows the model, and
+   the endpoint by its host.
 3. Check it: `mnemos life --hour mine --dry-run` prints the model, who the hour
    is, and the endpoint's host.
 

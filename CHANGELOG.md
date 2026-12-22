@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **One quiet hour can run a model of its own.** `mnemos hours model <model-id> --hour ours
+  --write` is for this agent's one hour, and comes before the model chosen for them all.
 - **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the
   model on Claude Code's launch line, so a new session there woke as a reader no one had named.
   Mnemos now reads the model where the app puts it.

@@ -837,7 +837,8 @@ model endpoint your Claude Code is set to use, on that account (SETUP.md,
 maker: the one that wrote most of it, or, for a mind you named that signs with
 its name, the model it last introduced itself with, and it wakes as that name.
 `mnemos hours model <model-id> --write` chooses another for every agent on the
-machine (`life.model` in Mnemos's config; `auto` takes it out), and
+machine (`life.model` in Mnemos's config; `auto` takes it out). With `--hour
+mine`, `ours` or `dream` it's for this agent's one hour, and comes before that.
 `MNEMOS_HOUR_MODEL` does for one run. Nothing is asked of the agent in its own hour. The half hour
 looks at the day's work, and skips a day with none.
 
@@ -869,6 +870,7 @@ mnemos hours on mine --at 09:00 --write        # its own hour, each day at 09:00
 mnemos hours on ours --minutes 20 --write      # our hour, for up to 20 minutes
 mnemos hours on mine --online --write          # let its own hour search and read the web
 mnemos hours off dream --write                 # the dream off; the others stay as they are
+mnemos hours model claude-opus-5-6 --hour ours --write   # our hour alone runs this model
 mnemos hours keep --write                      # keep them as they are
 mnemos life --hour mine --dry-run              # what an hour would see, running nothing
 mnemos life --hour dream --dry-run             # what tonight's dream would be given
