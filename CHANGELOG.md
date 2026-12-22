@@ -13,6 +13,10 @@
   and no other can sign with it. A belief whose version is gone is yours to let go, with `mnemos
   forget`. The quiet hours go to whoever wrote the most in the last week. It can be changed back,
   and no word kept is changed.
+- **Each version can have quiet hours of its own.** Two versions that share a memory had one set
+  of hours to divide between them. `mnemos hours on all --for <model-id> --write` gives one its own:
+  each starts once the others' are over unless you choose a time, looks back to its own last hour,
+  opens with its own words, and never waits on another's. The hours already on go to the others.
 - **One quiet hour can run a model of its own.** `mnemos hours model <model-id> --hour ours
   --write` is for this agent's one hour, and comes before the model chosen for them all.
 - **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the

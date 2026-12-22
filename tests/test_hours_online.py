@@ -310,7 +310,7 @@ def test_the_minutes_the_person_chose_are_read_in_one_place(home, monkeypatch):
         assert state.hour_settings(AGENT)["mine"]["minutes"] == state.DEFAULT_MINUTES["mine"], bad
     # And the budget asks the public reader, nothing else.
     asked = []
-    monkeypatch.setattr(state, "chosen_minutes", lambda agent_id, kind: asked.append((agent_id, kind)) or 12)
+    monkeypatch.setattr(state, "chosen_minutes", lambda agent_id, kind, version="": asked.append((agent_id, kind)) or 12)
     assert life.budget("ours", agent_id=AGENT)[0] / 60 == 12
     assert asked == [(AGENT, "ours")]
 

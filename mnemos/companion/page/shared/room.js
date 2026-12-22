@@ -521,10 +521,10 @@ export class Room {
     }, 300);
   }
   hoursHTML() {
-    const { life } = this.ctx();
+    const { life, who } = this.ctx();
     if (!life.hours.length) return '<p class="empty">No quiet hour has run yet. When hours are turned on, each one appears here as soon as it ends.</p>';
     return `<ul class="rows">${life.hours.map((h) => { const s = at(h.start), k = temperature(h);
-      return `<li><button class="rowb" data-hour="${esc(h.id)}"><div class="meta"><span>${shortDay(s)}, ${clock(s)}</span><span class="k">${KIND[h.kind] || esc(h.kind)}</span>${h.practice ? '<span>practice</span>' : ''}<span class="${k > 0.06 ? 'warm' : ''}">${tempWord(k, h).toLowerCase()}</span></div>
+      return `<li><button class="rowb" data-hour="${esc(h.id)}"><div class="meta"><span>${shortDay(s)}, ${clock(s)}</span><span class="k">${KIND[h.kind] || esc(h.kind)}</span>${who.eachVersion && h.model ? `<span>${esc(signer(h.model, who))}</span>` : ''}${h.practice ? '<span>practice</span>' : ''}<span class="${k > 0.06 ? 'warm' : ''}">${tempWord(k, h).toLowerCase()}</span></div>
         <div class="q">${esc(trailSentence(h))}</div>${h.journal.length ? `<div class="ex">${esc(firstLine(h.journal[h.journal.length - 1].text, 200))}</div>` : ''}</button>${this.webHTML(h)}</li>`; }).join('')}</ul>`;
   }
   /* what an hour that went online read and searched, as it recorded them: each page by its address, opening apart
@@ -720,11 +720,24 @@ export class Room {
         <div class="set-rows">${HOUR_ROWS.map(row).join('')}</div>
         ${cant ? `<p class="set-d flag">${esc(cant)}</p>` : ''}
         ${off.length ? `<p class="set-d flag">${off.length === plan.length ? 'Scheduled, but not loaded: they won’t run until they are.' : `${plural(off.length, 'hour')} scheduled but not loaded.`}</p>` : ''}
+        ${this.versionHoursHTML()}
         ${codex ? `<p class="set-d set-foot">The dream runs through Codex, as ${esc(runner.model || 'its memory’s own model')}. To run all three through Claude Code: mnemos hours runner claude-code --write</p>` : ''}
         <div class="acts"><span class="hint${notice ? ' flag' : ''}" aria-live="polite">${esc(this.hoursHint(h, changed, notice))}</span>
           <button class="cancel" type="button" data-hours-reset="1"${dirty && !busy ? '' : ' hidden'}>Undo</button>
           <button class="send" type="button" data-hours-save="1"${dirty && !busy ? '' : ' disabled'}>${busy ? 'Saving…' : 'Save'}</button></div>
       </div>`;
+  }
+  /* where each version of its model can have hours of its own: whose they are and when, only to read here, with the
+     command that changes them */
+  versionHoursHTML() {
+    const { hours = {}, versions = [] } = this.ctx().life.quietHours || {};
+    const theirs = versions.map((v) => [v, HOUR_ROWS.filter(([k]) => v.hours?.[k]?.on)]).filter(([, on]) => on.length);
+    if (!theirs.length) return '';
+    const above = [...new Set(HOUR_ROWS.map(([k]) => hours?.[k]?.whose).filter(Boolean))];
+    return (above.length ? `<p class="set-d set-foot">The hours above are ${esc(above.join(' and '))}’s.</p>` : '')
+      + theirs.map(([v, on]) => `<p class="set-d set-foot">${esc(v.name)} has hours of its own: ${
+        on.map(([k, label]) => `${label.toLowerCase()} at ${esc(v.hours[k].at)}${v.hours[k].online ? ', online' : ''}`).join(' · ')}.${
+        v.notNow ? ` They don’t run now. ${esc(v.notNow)}` : ''} To change them: mnemos hours on|off … --for ${esc(v.model)} --write</p>`).join('');
   }
   /* inside Hermes: each hour as Hermes has it scheduled, only to read. What its jobs say is the truth there; when they
      can't be read, that's said, never "off" */

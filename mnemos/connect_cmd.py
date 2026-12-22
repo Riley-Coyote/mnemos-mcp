@@ -322,12 +322,19 @@ _SHORT_NAMES = {"mine": "own hour", "ours": "our hour", "dream": "dream"}
 def _claude_code_hours(agent_id: str) -> str:
     """Claude Code's hours, each as it is: "own hour 08:00, our hour off,
     dream 03:30", or "off; never asked" / "off; you said no"."""
-    hours = state.hours_now(agent_id)
-    if any(hour["on"] for hour in hours.values()):
+    from .authorship import display_name
+
+    def said(hours: dict) -> str:
         return ", ".join(
             f"{_SHORT_NAMES[kind]} {hour['at'] if hour['on'] else 'off'}"
             for kind, hour in hours.items()
         )
+
+    sets = [("", state.hours_now(agent_id)), *((v, state.hours_now(agent_id, v)) for v in state.hour_versions(agent_id))]
+    on = [f"{display_name(version) or version}'s own: {said(hours)}" if version else said(hours)
+          for version, hours in sets if any(hour["on"] for hour in hours.values())]
+    if on:
+        return "; ".join(on)
     asked = state.hours_choice(agent_id)
     return "off; you said no" if asked == "no" else "off" if asked == "yes" else "off; never asked"
 

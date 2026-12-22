@@ -1091,7 +1091,8 @@ def _claude_code_hours_walk(agent_id: str, db_path, *, before: bool) -> list[str
             "The quiet hours, one at a time. In your own voice: if you'd like the time, say so "
             "honestly (it would be your own), say plainly what each gives you both and what it costs, "
         "and make clear it's entirely their call."
-            + ("" if any(hour["on"] for hour in now.values()) else " They're all off now.")
+            + ("" if any(hour["on"] for hour in now.values()) or state.quiet_hours_on(agent_id)
+               else " They're all off now.")
         ]
         for kind in state.HOUR_KINDS:
             name = _HOUR_NAMES[kind]

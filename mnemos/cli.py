@@ -373,6 +373,10 @@ def main(argv: list[str] | None = None) -> int:
                              "memory's own when that isn't Claude). With --handoff: whose questions "
                              "it gives")
 
+    p_life.add_argument("--for", dest="for_version", default=None, metavar="ID",
+                        help="The one version of a model whose own hour it is, by its model id, where "
+                             "each version holds its own beliefs (mnemos hours on ... --for)")
+
     # ── notes ──
     p_notes = sub.add_parser(
         "notes", help="The notes the agent leaves you, your replies, and your own notes",
@@ -1007,6 +1011,9 @@ def main(argv: list[str] | None = None) -> int:
         _scope_options(_p)
         if _name != "keep":
             _p.add_argument("hour", nargs="*", metavar="HOUR", help="mine, ours, dream or all")
+            _p.add_argument("--for", dest="for_version", default=None, metavar="ID",
+                            help="Whose hours: one version of the model, by its model id, where each holds "
+                                 "its own beliefs and can have its own time (the memory's own hours, without)")
         if _name == "on":
             _p.add_argument("--at", default=None, metavar="HH:MM",
                             help="When it starts, on the 24-hour clock (one hour at a time)")
@@ -1582,6 +1589,9 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if hour_plan and "error" in hour_plan:
+        return _refuse(f"The quiet hours can't all be turned on: {hour_plan['error']}")
+
     if command == "status":
         return _daemon_status(blueprint)
     if command == "uninstall":
@@ -1600,8 +1610,10 @@ def _blueprint(
     jobs_mnemos: dict | None = None,
     runner: str | None = None,
     codex_model: str | None = None,
+    version: str = "",
 ) -> dict:
-    """What would be scheduled for this command's scope (``scheduler.plan``).
+    """What would be scheduled for this command's scope (``scheduler.plan``);
+    with ``version``, that version's own hours (``state.hour_versions``).
 
     With ``hours``, the quiet hours' environment is found now, the hours'
     command and its login, because a job started in the background finds
@@ -1639,7 +1651,7 @@ def _blueprint(
         mnemos_command=mnemos_command,
         scope_args=_scope_args(args),
         hours=scheduler.hour_jobs(mine_at=mine_at, ours_at=ours_at, dream_at=dream_at,
-                                  runner=runner, model=codex_model if codex else None),
+                                  runner=runner, model=codex_model if codex else None, version=version),
         hour_env=hour_env,
         backend=backend,
         hours_mnemos=hours_mnemos,
@@ -1919,7 +1931,8 @@ def _daemon_status(blueprint: dict) -> int:
     for job in blueprint["skipped"]:
         print(f"  {job.name:<16} {'unavailable':<15} needs a model provider")
 
-    hours_on = [entry for entry in blueprint["hours"] if _scheduled(blueprint, entry, crontab)]
+    hours_on = [entry for entry in [*blueprint["hours"], *_version_hours(blueprint)]
+                if _scheduled(blueprint, entry, crontab)]
     for entry in hours_on:
         when = scheduler.installed_daily_at(blueprint, entry, crontab)
         schedule = f"daily at {when[0]:02d}:{when[1]:02d}" if when else "daily"
@@ -1939,6 +1952,17 @@ def _daemon_status(blueprint: dict) -> int:
     return 0
 
 
+def _version_hours(blueprint: dict) -> list[dict]:
+    """The entries of every hour that is one version's own (``state.hour_versions``),
+    as they'd be found and taken off."""
+    from .setup import scheduler
+
+    agent_id = blueprint["agent_id"]
+    return [entry for version in _state.hour_versions(agent_id) for entry in scheduler.plan(
+        agent_id=agent_id, mnemos_command="mnemos", has_model=False, backend=blueprint["backend"],
+        hours=scheduler.hour_jobs(version=version))["hours"]]
+
+
 def _read_crontab_safe() -> str:
     from .setup import scheduler
 
@@ -1955,10 +1979,11 @@ def _daemon_uninstall(blueprint: dict, *, write: bool, hour_plan: dict | None = 
     agent_id = blueprint["agent_id"]
     crontab = _read_crontab_safe() if backend == "crontab" else ""
     only_hours = hour_plan is not None
+    versions = scheduler.installed(blueprint, _version_hours(blueprint), crontab)
     if only_hours:
-        found = list(hour_plan["remove"])
+        hour_plan["remove"] = found = [*hour_plan["remove"], *versions]
     else:
-        found = scheduler.installed(blueprint, [*blueprint["entries"], *blueprint["hours"]], crontab)
+        found = scheduler.installed(blueprint, [*blueprint["entries"], *blueprint["hours"]], crontab) + versions
         found += scheduler.retired_installed(blueprint, crontab)
 
     if only_hours and write and not found:
@@ -2020,10 +2045,16 @@ def _hours_plan(
     follow_upkeep: bool = True,
     runner: str | None = None,
     codex_model: str | None = None,
+    version: str = "",
 ) -> dict:
     """What turning the hours in ``turn`` on (True) or off (False) would do
     for this command's scope, doing none of it. Hours not in ``turn`` are
     left exactly as they are.
+
+    With ``version`` they are the hours of that one version of the model
+    (``life.version_refusal`` says when it can have none), and ``whose`` says
+    who the memory's own would be then, where versions have hours of their own
+    (``_whose_hours``).
 
     The hours turned on run through ``runner`` with ``codex_model`` (the
     ones kept for this agent, ``state.hour_runner``, when not given). Codex
@@ -2057,11 +2088,16 @@ def _hours_plan(
         return {"error": _NO_SCHEDULER}
     scope = _cli_scope(args)
     kept = _state.hour_runner(scope.agent_id)
-    runner = runner or kept["runner"]
+    runner = "claude-code" if version else runner or kept["runner"]
     codex_model = kept["model"] if codex_model is None else codex_model
     if runner == "codex" and any(turn.get(kind) for kind in _state.ONLINE_KINDS):
         return {"error": _codex_only_dream(args)}
-    now = _state.hours_now(scope.agent_id)
+    now = _state.hours_now(scope.agent_id, version, minutes)
+    whose: dict[str, tuple[str, str]] = {}
+    if (version or _state.hour_versions(scope.agent_id)) and kept["runner"] != "codex":
+        whose, error = _whose_hours(scope, version, turn, now)
+        if error:
+            return {"error": error}
     times: dict[str, tuple[int, int]] = {}
     steps: dict[str, dict] = {}
     for kind in _state.HOUR_KINDS:
@@ -2085,10 +2121,10 @@ def _hours_plan(
         backend=backend,
         jobs_mnemos=scheduler.background_mnemos(scope.agent_id, backend=backend)
         if follow_upkeep else None,
-        runner=runner, codex_model=codex_model,
+        runner=runner, codex_model=codex_model, version=version,
     )
     crontab = _read_crontab_safe() if backend == "crontab" else ""
-    entries = {entry["job"].name.removeprefix("hour-"): entry for entry in blueprint["hours"]}
+    entries = {scheduler.hour_kind(entry["job"]): entry for entry in blueprint["hours"]}
     schedule = [entries[kind] for kind, step in steps.items() if step.get("reschedule")]
     off = [entries[kind] for kind, step in steps.items() if not step["on"]]
     remove = scheduler.installed(blueprint, off, crontab)
@@ -2100,7 +2136,47 @@ def _hours_plan(
         "agent_id": scope.agent_id, "blueprint": blueprint, "steps": steps, "schedule": schedule,
         "remove": remove, "ready": blueprint["hours_ready"], "after": after, "now": now,
         "runner": runner, "codex_model": blueprint["codex_model"], "scope": scope,
+        "version": version, "whose": whose,
     }
+
+
+def _whose_hours(scope, version: str, turn: dict[str, bool], now: dict[str, dict]) -> tuple[dict, str]:
+    """Whose the memory's own hours are and would be once ``turn`` is done
+    (``version``'s own, or the memory's): ``{kind: (now, then)}`` for each that
+    would be on, by the model that runs it; and why one can't be turned on: it
+    would be the second of its kind for the same version. The memory's own go
+    to the versions that have none (``life.hour_mind``)."""
+    from . import life
+    from .authorship import model_version
+    from .simple_scope import command_for
+
+    named = {"agent_id": scope.agent_id, "person_id": scope.person_id, "project_scope": scope.project_scope}
+    path = Path(scope.db_path).expanduser()
+    if not path.exists():
+        return {}, ""
+    whose: dict[str, tuple[str, str]] = {}
+    memorys = _state.hours_now(scope.agent_id) if version else now
+    for kind, on in turn.items():
+        have = _state.hour_versions(scope.agent_id, kind)
+        if not (memorys[kind]["on"] if version else on):
+            continue
+        new, name = on and not now[kind]["on"], HOUR_NAMES[kind][0].upper() + HOUR_NAMES[kind][1:]
+        was, _identity = life.hour_mind(path, named, kind=kind, but=have)
+        if version and new and model_version(was) == model_version(version):
+            return {}, f"{name} is {_called_version(version)}'s already, at {memorys[kind]['at']}. To change it, leave out --for."
+        if not version and new and any(model_version(other) == model_version(was) for other in have):
+            say = command_for(scope, "hours", "model", "<model-id>", "--hour", kind, "--write")
+            return {}, f"{name} would be {_called_version(was)}'s, who has one already. To say whose it is: {say}"
+        then = [other for other in have if other != version] + ([version] if version and on else [])
+        whose[kind] = (was, life.hour_mind(path, named, kind=kind, but=then)[0])
+    return whose, ""
+
+
+def _called_version(version: str) -> str:
+    """How a version of a model is called, said to the person: "Opus 5.6"."""
+    from .authorship import display_name
+
+    return display_name(version) or version
 
 
 def _hours_apply(plan: dict, *, answered: bool) -> str | None:
@@ -2137,8 +2213,10 @@ def _hours_apply(plan: dict, *, answered: bool) -> str | None:
         if step["on"]:
             _state.record_hour(
                 agent_id, kind, at=step["at"], minutes=step["minutes"], online=step.get("online"),
+                version=plan.get("version", ""),
             )
-    _state.record_hours_choice(agent_id, "yes" if any(plan["after"].values()) else "no")
+    _state.record_hours_choice(
+        agent_id, "yes" if any(plan["after"].values()) or _state.quiet_hours_on(agent_id) else "no")
     if answered:
         _state.record_answered(agent_id)
     return None
@@ -2188,8 +2266,9 @@ def _hours_changes(plan: dict) -> list[str]:
         minutes = step["minutes"] if step["minutes"] is not None else was["minutes"]
         online = step.get("online")
         if not was["on"]:
+            _was, whose = ("", "") if plan.get("version") else plan.get("whose", {}).get(kind, ("", ""))
             lines.append(f"{name}: on, daily at {step['at']}, up to {minutes} minutes, "
-                         f"{_online_word(kind, bool(online))}")
+                         f"{_online_word(kind, bool(online))}" + (f", {_called_version(whose)}'s" if whose else ""))
             continue
         changed = []
         if step["at"] != was["at"]:
@@ -2199,6 +2278,10 @@ def _hours_changes(plan: dict) -> list[str]:
         if online is not None and online != was["online"]:
             changed.append("now online" if online else "now offline")
         lines.append(f"{name}: " + ("; ".join(changed) if changed else "already on, as it is"))
+    if plan.get("version"):
+        lines = [f"{_called_version(plan['version'])}'s own, {line}" for line in lines]
+        lines += [f"{HOUR_NAMES[kind]}, the memory's: goes to {_called_version(then)}"
+                  for kind, (was, then) in plan["whose"].items() if was != then]
     return lines
 
 
@@ -2254,7 +2337,32 @@ def _hours_report(args: argparse.Namespace) -> dict:
         "model": _hours_model(scope),
         "hour_models": _state.hour_models(scope.agent_id),
         "hours_via": _state.hours_via(),
+        **_versions_report(scope),
     }
+
+
+def _versions_report(scope) -> dict:
+    """The hours that are one version's own (``state.hour_versions``), why they
+    don't run when they can't (``life.version_refusal``), and whose the memory's
+    own are then. Nothing where no version has any."""
+    versions = {version: _state.hours_now(scope.agent_id, version) for version in _state.hour_versions(scope.agent_id)}
+    if not versions:
+        return {}
+    not_now: dict[str, str] = {}
+    whose: dict[str, str] = {}
+    try:
+        from . import life
+
+        named = {"agent_id": scope.agent_id, "person_id": scope.person_id, "project_scope": scope.project_scope}
+        path = Path(scope.db_path).expanduser()
+        not_now = {version: why for version in versions if (why := life.version_refusal(path, named, version))}
+        # When none of them can run, nothing is left to the others.
+        if len(not_now) < len(versions) and _state.hour_runner(scope.agent_id)["runner"] != "codex":
+            whose = {kind: life.hour_mind(path, named, kind=kind)[0]
+                     for kind, hour in _state.hours_now(scope.agent_id).items() if hour["on"]}
+    except Exception:
+        pass
+    return {"versions": versions, "not_now": not_now, "whose": whose}
 
 
 def _hours_model_line(args: argparse.Namespace, model: dict, runner: str = "claude-code") -> str:
@@ -2289,6 +2397,23 @@ def _hours_print(args: argparse.Namespace, report: dict) -> None:
             back = _for_this_memory(args, "hours", "model", "auto", "--hour", kind, "--write")
             name = HOUR_NAMES[kind]
             print(f"  {name[0].upper() + name[1:]} runs {model}; you chose it (back to the line above: {back})")
+    # Said only where the rule decides: a model you chose is above.
+    ruled = {} if (report.get("model") or {}).get("chosen") else {
+        kind: model for kind, model in (report.get("whose") or {}).items() if kind not in report["hour_models"]}
+    for model in dict.fromkeys(ruled.values()):
+        theirs = ", ".join(HOUR_NAMES[kind] for kind in ruled if ruled[kind] == model)
+        print(f"  {theirs[0].upper() + theirs[1:]}: {_called_version(model)}'s. A version with an hour of its own "
+              "leaves the memory's to the others.")
+    for version, hours in (report.get("versions") or {}).items():
+        print()
+        print(f"{_called_version(version)}'s own ({version}):")
+        for kind in _state.HOUR_KINDS:
+            print(f"  {_hour_line(kind, hours[kind])}")
+        if version in report["not_now"]:
+            print(f"  They don't run now. {report['not_now'][version]}")
+        print(f"  To change them: {_for_this_memory(args, 'hours', 'on|off', 'mine', '--for', version, '--write')}")
+    if report.get("versions"):
+        print()
     cost = CODEX_DREAM if codex else _state.hours_cost(report.get("hours_via", ""))
     print(cost[0].upper() + cost[1:] + ".")
     if report["scheduler"] == "unsupported":
@@ -2428,11 +2553,22 @@ def _cmd_hours(args: argparse.Namespace) -> int:
     kinds, wrong = _named_hours(list(getattr(args, "hour", []) or []))
     if wrong:
         return _refuse(wrong)
+    version = (getattr(args, "for_version", None) or "").strip()
+    if version:
+        from . import life
+
+        scope = _cli_scope(args)
+        version = life.same_version_here(scope.agent_id, version)
+        why = life.version_refusal(scope.db_path, {"agent_id": scope.agent_id, "person_id": scope.person_id,
+                                                   "project_scope": scope.project_scope}, version)
+        # Turning off what is scheduled is never refused.
+        if why and (command == "on" or version not in _state.hour_versions(scope.agent_id)):
+            return _refuse(why)
     at: dict[str, tuple[int, int]] = {}
     minutes: dict[str, int] = {}
     online: dict[str, bool] = {}
     notes: list[str] = []
-    if command == "on" and _state.hour_runner(_cli_scope(args).agent_id)["runner"] == "codex":
+    if command == "on" and not version and _state.hour_runner(_cli_scope(args).agent_id)["runner"] == "codex":
         # Codex runs only the dream: "all" is the dream, and naming another
         # hour is refused, with what to do instead.
         if any(word.strip().lower() == "all" for word in args.hour):
@@ -2468,7 +2604,7 @@ def _cmd_hours(args: argparse.Namespace) -> int:
             online = {kind: bool(args.online) for kind in can}
 
     plan = _hours_plan(
-        args, {kind: command == "on" for kind in kinds}, at=at, minutes=minutes, online=online,
+        args, {kind: command == "on" for kind in kinds}, at=at, minutes=minutes, online=online, version=version,
     )
     if "error" in plan:
         return _refuse(plan["error"])
@@ -2518,9 +2654,12 @@ def _hours_set_model(args: argparse.Namespace, *, write: bool) -> int:
         print(f"Nothing would change: the hours' model is already {said}.")
         return 0
     change = f"the hours' model, for every agent on this machine: {said} (was {was or 'auto'})"
+    chosen = _state.hour_models(_cli_scope(args).agent_id)
+    kinds = [kind for kind in _state.HOUR_KINDS if kind not in chosen]
     if not write:
         print("This would change:")
         print(f"  {change}")
+        _say_if_twice(args, wanted, kinds)
         print("This is a preview: nothing has changed. To do it, add --write.")
         return 0
     try:
@@ -2529,8 +2668,22 @@ def _hours_set_model(args: argparse.Namespace, *, write: bool) -> int:
         return _refuse(f"The hours' model couldn't be changed: {exc}.")
     print("Done:")
     print(f"  {change}")
+    _say_if_twice(args, wanted, kinds)
     _say_if_unreached(wanted)
     return 0
+
+
+def _say_if_twice(args: argparse.Namespace, model: str, kinds: list[str]) -> None:
+    """That the model chosen for the memory's own ``kinds`` of hour is a
+    version that has its own already, so it has two, where it does."""
+    from .authorship import model_version
+
+    agent_id = _cli_scope(args).agent_id
+    for kind in kinds if model else ():
+        for version in _state.hour_versions(agent_id, kind):
+            if model_version(version) == model_version(model):
+                at = _state.hours_now(agent_id, version)[kind]["at"]
+                print(f"  {_called_version(version)} would have two: {HOUR_NAMES[kind]} is on for it already, at {at}.")
 
 
 def _say_if_unreached(model: str) -> None:
@@ -2561,12 +2714,14 @@ def _hours_set_one_model(args: argparse.Namespace, wanted: str, *, write: bool) 
     if not write:
         print("This would change:")
         print(f"  {change}")
+        _say_if_twice(args, wanted, [kind])
         print("This is a preview: nothing has changed. To do it, add --write.")
         return 0
     if not _state.record_hour(agent_id, kind, model=wanted):
         return _refuse("The hour's model couldn't be kept.")
     print("Done:")
     print(f"  {change}")
+    _say_if_twice(args, wanted, [kind])
     _say_if_unreached(wanted)
     return 0
 
@@ -3921,6 +4076,7 @@ def _cmd_life(args: argparse.Namespace) -> int:
         args.hour, **scope_args, dry_run=args.dry_run, config_dir=args.config_dir,
         store_copy=args.store_copy, max_minutes=args.max_minutes, max_tokens=args.max_tokens,
         handoff=args.handoff, runner=args.runner, model=getattr(args, "model", None),
+        version=getattr(args, "for_version", None),
     )
     if record.get("status") == "failed" and (args.dry_run or not record.get("id")):
         print(record["reason"], file=sys.stderr)
@@ -5487,8 +5643,13 @@ def _print_background_status(scope) -> None:
                 f"({backend})"
             )
         hours = _state.hours_now(scope.agent_id)
-        if any(hour["on"] for hour in hours.values()):
-            print(f"Quiet hours:  on: {_hours_on_words(hours)} ('mnemos hours' shows and changes them)")
+        said = [_hours_on_words(hours)] if any(hour["on"] for hour in hours.values()) else []
+        said += [f"{_called_version(version)}'s own: {_hours_on_words(its)}"
+                 for version in _state.hour_versions(scope.agent_id)
+                 for its in [_state.hours_now(scope.agent_id, version)]
+                 if any(hour["on"] for hour in its.values())]
+        if said:
+            print(f"Quiet hours:  on: {'; '.join(said)} ('mnemos hours' shows and changes them)")
         else:
             print("Quiet hours:  off ('mnemos hours' shows them, and turns each one on)")
     except Exception:
@@ -5556,6 +5717,7 @@ def _identity_versions(args: argparse.Namespace) -> int:
             if wanted == VERSIONS_OWN:
                 named = settle_names(store, scope.agent_id, write=False)
                 _who_wrote_what(named, sign_lessons(store, scope.agent_id, named, write=False), unsigned, would=True)
+            _hours_that_stop(args, wanted)
             print("No word already there is changed, and it can be changed back.")
             print("This is a preview: nothing has changed. To do it, add --write.")
             return 0
@@ -5568,8 +5730,19 @@ def _identity_versions(args: argparse.Namespace) -> int:
     print("Done:")
     print(f"  {scope.agent_id}: {wanted}, so {_VERSIONS_ARE[wanted]}")
     _who_wrote_what(named, lessons, unsigned if wanted == VERSIONS_OWN else 0)
+    _hours_that_stop(args, wanted)
     print("Sessions wake this way from now on. Ones already open follow it from their next recall.")
     return 0
+
+
+def _hours_that_stop(args: argparse.Namespace, wanted: str) -> None:
+    """Say which quiet hours stop when a memory's versions become one mind: those
+    that are one version's own (``life.version_refusal``)."""
+    from .authorship import VERSIONS_ONE
+
+    for version in _state.hour_versions(_cli_scope(args).agent_id) if wanted == VERSIONS_ONE else ():
+        off = _for_this_memory(args, "hours", "off", "all", "--for", version, "--write")
+        print(f"  {_called_version(version)}'s own quiet hours don't run while it's one mind. To take them off: {off}")
 
 
 def _who_wrote_what(named: dict, lessons: int, beliefs: int, *, would: bool = False) -> None:
@@ -6001,6 +6174,8 @@ def _hours_it_runs_out(key: str, agent_id: str, *, write: bool) -> tuple[list[st
     blueprint = scheduler.plan(agent_id=agent_id, mnemos_command="mnemos", has_model=False, backend=backend)
     theirs = [entry for entry in blueprint["hours"]
               if (entry["job"].name == "hour-dream" and codex_dreams) == (key == "codex")]
+    if key == "claude-code":
+        theirs += _version_hours(blueprint)
     crontab = _read_crontab_safe() if backend == "crontab" else ""
     found = scheduler.installed(blueprint, theirs, crontab)
     if not found:
@@ -6010,7 +6185,7 @@ def _hours_it_runs_out(key: str, agent_id: str, *, write: bool) -> tuple[list[st
             _take_hours_off(blueprint, found)
         except (OSError, RuntimeError) as exc:
             return [], [f"{name}: its quiet hours couldn't be taken off the scheduler: {exc}"]
-    names = ", ".join(HOUR_NAMES[entry["job"].name.removeprefix("hour-")] for entry in found)
+    names = ", ".join(dict.fromkeys(HOUR_NAMES[scheduler.hour_kind(entry["job"])] for entry in found))
     return [f"{name}: its quiet hours for {agent_id} ({names}) "
             f"{'removed from' if write else 'in'} this machine's scheduler"], []
 

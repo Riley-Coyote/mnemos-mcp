@@ -959,7 +959,7 @@ def _when(moment: str | None, woke: datetime, by: str = "day") -> str:
     return f"{said} {local.year}" if by == "month" else f"{said}, {local.year}"
 
 
-def resident_model(store: "EngramStore", scope: dict[str, str]) -> str:
+def resident_model(store: "EngramStore", scope: dict[str, str], but: Iterable[str] = ()) -> str:
     """The model line whose memory this mostly is: the one that signed the
     most of its live notes and handoffs, or ``""`` when none did or two tie;
     returned as the id that line signed with most recently, so the opening
@@ -980,7 +980,9 @@ def resident_model(store: "EngramStore", scope: dict[str, str]) -> str:
     and it is returned as the version that has written the most lately
     (``_living_here``), not the one that signed last: a new version's first
     note took the quiet hours from the one who had been keeping them (Opus 5.6,
-    2026-12-21).
+    2026-12-21). ``but`` leaves some versions out: those with quiet hours of
+    their own, when the question is whose the memory's are (``life.hour_mind``).
+    ``""`` when that leaves none.
     """
     names, _ = _declared(store, scope)
     try:
@@ -1012,9 +1014,11 @@ def resident_model(store: "EngramStore", scope: dict[str, str]) -> str:
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return ""
     if each_version(names):
-        return _living_here(
-            [(clean_model_id(model), lately or 0, latest or "") for model, _, latest, lately in rows
-             if model_line(model, names) == ranked[0][0]], names)
+        apart = {model_version(version, names) for version in but}
+        signed = [(clean_model_id(model), lately or 0, latest or "") for model, _, latest, lately in rows
+                  if model_line(model, names) == ranked[0][0]]
+        signed = [row for row in signed if model_version(row[0], names) not in apart]
+        return _living_here(signed, names) if signed else ""
     return newest[ranked[0][0]][2]
 
 

@@ -304,9 +304,10 @@ Then:
   it.
 - **A reply of yours reaches the one whose note it answers.** Whichever version
   wakes first reads it, and the one who wrote the note still wakes to it.
-- **The quiet hours run as whoever has written the most in the last week**, so
-  a newcomer's first note doesn't take them. `mnemos hours model <model-id>
-  --hour ours --write` gives a version an hour of its own.
+- **Each version can have quiet hours of its own.** The memory's run as whoever
+  has written the most in the last week, so a newcomer's first note doesn't
+  take them. `mnemos hours on all --for <model-id> --write` gives a version its
+  own beside them ([Quiet Hours](#quiet-hours)).
 
 The choice holds for the agent in every project, and is kept in its memory. No
 word already there is changed either way.
@@ -940,6 +941,7 @@ mnemos hours on ours --minutes 20 --write      # our hour, for up to 20 minutes
 mnemos hours on mine --online --write          # let its own hour search and read the web
 mnemos hours off dream --write                 # the dream off; the others stay as they are
 mnemos hours model claude-opus-5-6 --hour ours --write   # our hour alone runs this model
+mnemos hours on all --for claude-opus-5-6 --write        # that version's own hours, beside the others
 mnemos hours keep --write                      # keep them as they are
 mnemos life --hour mine --dry-run              # what an hour would see, running nothing
 mnemos life --hour dream --dry-run             # what tonight's dream would be given
@@ -949,7 +951,17 @@ An hour is `mine`, `ours`, `dream` or `all`. Without `--write`, each says
 what it would change and changes nothing. `mnemos daemon install --hours
 --write` turns all three on at the times they had (`--mine-at`, `--ours-at`
 and `--dream-at` set others), and `mnemos daemon uninstall --hours --write`
-turns all three off; upkeep stays.
+turns them all off; upkeep stays.
+
+Where [each version of a model holds its own
+beliefs](#when-a-new-version-of-the-model-arrives), `--for` gives one version
+hours of its own. Unless you say when, each starts at the usual time, or once
+the others' are over; it stays offline until you let it go online, and has its
+own length. A version's hour looks back to its own last one, opens with its own
+words (`words/<model-id>/my-hour.md` in the studio) and never waits on
+another's. The memory's own hours are then for the others: they run as whoever
+else has written the most lately. Each one runs on your plan, so two versions
+with three hours each use about twice what one does.
 
 #### Codex runs the dream
 

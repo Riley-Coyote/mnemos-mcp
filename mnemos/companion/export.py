@@ -890,7 +890,10 @@ class Exporter:
         the hours reach their model through (``state.hours_via``), or ``""``
         on the person's Claude plan. ``runner`` is who runs them
         (``state.hour_runner``: ``{"runner", "model"}``), which Settings
-        shows and says how to change.
+        shows and says how to change. Where a version of its model has hours of
+        its own, ``versions`` lists each with its hours (``notNow``: why they
+        don't run, when they can't), and ``whose`` says whose each of the
+        memory's own is.
 
         Served from inside Hermes: ``{"where": "hermes", "hours": {kind: {"at",
         "on", "online", "limited", "made_by"} or None}}``, each hour as
@@ -912,6 +915,14 @@ class Exporter:
             hours = state.hours_now(self.scope.agent_id)
             via = state.hours_via()
             runner = state.hour_runner(self.scope.agent_id)
+            # the versions of its model that have hours of their own, and whose
+            # the memory's are then
+            report = cli._versions_report(self.scope)
+            versions = [{"model": version, "name": display_name(version) or version, "hours": its,
+                         "notNow": report["not_now"].get(version, "")}
+                        for version, its in report.get("versions", {}).items()]
+            for kind, model in report.get("whose", {}).items():
+                hours[kind]["whose"] = display_name(model) or model
             cant = None
             if scheduler.detect_backend() == "unsupported":
                 cant = cli._NO_SCHEDULER
@@ -922,7 +933,8 @@ class Exporter:
         except Exception:
             logger.debug("could not read the quiet hours", exc_info=True)
             return {"where": "here", "hours": None, "cant": None, "via": ""}
-        return {"where": "here", "hours": hours, "cant": cant, "via": via, "runner": runner}
+        return {"where": "here", "hours": hours, "cant": cant, "via": via, "runner": runner,
+                **({"versions": versions} if versions else {})}
 
     def export(self, now: datetime | None = None) -> tuple[dict, dict]:
         """The page's two documents, ``(life, memories)``. Writes nothing."""
