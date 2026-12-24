@@ -1585,7 +1585,7 @@ def run_server(
         _simple_mcp.close_runtime()
         _close_advanced_store()
 
-    with _simple_mcp.stop_when_told(close):
+    with _simple_mcp.stop_when_told(mcp, close):
         _init_store(
             resolve_scope(
                 db_path=db_path,

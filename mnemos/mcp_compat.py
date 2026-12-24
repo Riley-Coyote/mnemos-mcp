@@ -20,11 +20,11 @@ from typing import Any
 from collections.abc import Mapping
 
 try:  # mcp 2.x
-    from mcp.server.mcpserver import Context, MCPServer as Server
+    from mcp.server.mcpserver import Context, MCPServer as _SDKServer
 
     MCP_MAJOR = 2
 except ImportError:  # mcp 1.x
-    from mcp.server.fastmcp import Context, FastMCP as Server
+    from mcp.server.fastmcp import Context, FastMCP as _SDKServer
 
     MCP_MAJOR = 1
 
@@ -32,6 +32,21 @@ __all__ = [
     "Context", "MCP_MAJOR", "Server", "client_name", "lowlevel_server", "make_server", "request_meta",
     "set_instructions", "wire",
 ]
+
+
+class Server(_SDKServer):
+    """The SDK's server, counting the calls it is working on
+    (``calls_in_hand``). On 2.x each has a thread of its own, and nothing else
+    says that one isn't finished yet (``simple_mcp.stop_when_told``)."""
+
+    calls_in_hand = 0
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls_in_hand += 1
+        try:
+            return await super().call_tool(*args, **kwargs)
+        finally:
+            self.calls_in_hand -= 1
 
 
 def make_server(name: str, *, instructions: str, version: str) -> Server:

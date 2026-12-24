@@ -899,16 +899,18 @@ STOP_SECONDS = 2.0
 
 
 @contextmanager
-def stop_when_told(close: Callable[[], None]) -> Iterator[None]:
-    """While what is inside runs, a stop signal (SIGTERM, Ctrl-C) ends this
-    process: it finishes the call it is in, runs ``close`` on what it holds,
-    and goes.
+def stop_when_told(server: Server, close: Callable[[], None]) -> Iterator[None]:
+    """While what is inside runs ``server``, a stop signal (SIGTERM, Ctrl-C)
+    ends this process: it finishes the call it is in, runs ``close`` on what it
+    holds, and goes.
 
     Not inside the signal's own handler. That runs wherever the main thread
     is, and in a save it can be inside SQLite, which calls back into Python:
     closing the store there crashed the process and lost the save, and an exit
-    raised there was dropped, so the server stayed. The event loop runs every
-    call, so what it is given to run next comes after the one in hand.
+    raised there was dropped, so the server stayed. The event loop does it. On
+    mcp 1.x it runs every call itself, so it comes to this after the one in
+    hand. On 2.x a call has a thread of its own, and closing the store under
+    one lost its save: it looks again until none is at work.
 
     And not by an ordinary exit, which waits for the thread that reads the
     pipe, as that waits for the session's next word: once it had answered a
@@ -922,6 +924,9 @@ def stop_when_told(close: Callable[[], None]) -> Iterator[None]:
     may have more to do."""
 
     def go() -> None:
+        if server.calls_in_hand:
+            asyncio.get_running_loop().call_later(0.02, go)
+            return
         try:
             close()
         finally:
@@ -989,6 +994,6 @@ def run_simple_server(
             answerer.stop()
         close_runtime()
 
-    with stop_when_told(close):
+    with stop_when_told(simple_mcp, close):
         logger.info("Mnemos simple MCP server starting with tools: %s", ", ".join(SIMPLE_TOOL_NAMES))
         simple_mcp.run()

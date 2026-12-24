@@ -34,6 +34,22 @@ def told(store):
         os.kill(os.getpid(), signal.SIGTERM)
 EngramStore._secure_sqlite_files = told
 """ + SERVE
+# The same, with one that lands as an advanced tool's save begins, which then
+# takes a while.
+STOPPED_AS_A_SAVE_BEGINS = """
+import os, signal, time
+import mnemos.mcp_server
+from mnemos.store.sqlite_store import EngramStore
+as_it_is = EngramStore.save_engram
+def told(store, engram):
+    if os.path.exists("now"):
+        os.remove("now")
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.5)
+    return as_it_is(store, engram)
+EngramStore.save_engram = told
+mnemos.mcp_server._setup_gate = lambda: None
+""" + SERVE
 # The same, with a save that never ends.
 STUCK_IN_A_SAVE = """
 import time
@@ -75,8 +91,8 @@ class Server:
         line = self.process.stdout.readline()
         return json.loads(line) if line else {}
 
-    def keep(self, words: str) -> None:
-        self.ask("tools/call", name="mnemos_capture", arguments={"content": words})
+    def keep(self, words: str, tool: str = "mnemos_capture") -> None:
+        self.ask("tools/call", name=tool, arguments={"content": words})
 
     def kept(self, words: str) -> list[int]:
         """How many memories and how many notes hold ``words``."""
@@ -124,6 +140,26 @@ def test_a_server_told_in_the_middle_of_a_save_finishes_it_and_goes(tmp_path, mo
         assert server.process.wait(timeout=30) == 0
         assert not (tmp_path / "now").exists(), "the signal never landed"
         assert server.kept("The second lamp is by the door.") == [1, 1]
+    finally:
+        server.end()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stop signal ends a process at once there")
+def test_a_save_that_takes_a_while_is_finished_too(tmp_path):
+    """On mcp 2.x a call has a thread of its own, so the event loop was free
+    to close the store under it. The save was lost, and the server said that
+    it went well."""
+    server = Server(tmp_path, "advanced", STOPPED_AS_A_SAVE_BEGINS)
+    try:
+        server.keep("The first lamp is on the shelf.", "mnemos_remember")
+        assert "result" in server.answer()
+        (tmp_path / "now").touch()
+
+        server.keep("The second lamp is by the door.", "mnemos_remember")
+
+        assert server.process.wait(timeout=30) == 0
+        assert not (tmp_path / "now").exists(), "the signal never landed"
+        assert server.kept("The second lamp is by the door.")[0] == 1
     finally:
         server.end()
 
