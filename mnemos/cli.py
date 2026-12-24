@@ -2416,7 +2416,7 @@ def _hours_print(args: argparse.Namespace, report: dict) -> None:
             print(f"  {_hour_line(kind, hours[kind])}")
         if version in report["not_now"]:
             print(f"  They don't run now. {report['not_now'][version]}")
-        print(f"  To change them: {_for_this_memory(args, 'hours', 'on|off', 'mine', '--for', version, '--write')}")
+        print(f"  To change them, add --for {version} to a command below.")
     if report.get("versions"):
         print()
     cost = CODEX_DREAM if codex else _state.hours_cost(report.get("hours_via", ""))

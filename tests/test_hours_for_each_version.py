@@ -374,7 +374,10 @@ def test_one_that_is_scheduled_is_always_listed(shared, monkeypatch, os_schedule
     assert state.quiet_hours_on("nova") and not state.quiet_hours_on("nov")
     capsys.readouterr()
     assert _hours() == 0
-    assert f"Opus 5.6's own ({SIX}):" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert f"Opus 5.6's own ({SIX}):" in said
+    # It gave a command no one could type as it stood: `mnemos hours 'on|off' mine ...`.
+    assert f"To change them, add --for {SIX} to a command below." in said and "on|off" not in said
     assert main(["daemon", "uninstall", "--write", *HERE]) == 0
     assert not state.hour_versions("nova") and not state.quiet_hours_on("nova")
 
