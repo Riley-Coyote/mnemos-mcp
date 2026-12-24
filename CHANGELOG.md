@@ -17,6 +17,11 @@
   of hours to divide between them. `mnemos hours on all --for <model-id> --write` gives one its own:
   each starts once the others' are over unless you choose a time, looks back to its own last hour,
   opens with its own words, and never waits on another's. The hours already on go to the others.
+- **A quiet hour that ran out of time doesn't count as having looked.** One that was stopped with no
+  journal entry and no note still moved the mark, so whatever it was woken to look back on was
+  skipped for good. The next one now looks over the same days. Each of a dream's questions is asked
+  in one dream, and one that failed or was stopped used them all up too: what it left unanswered is
+  now asked in the next.
 - **One quiet hour can run a model of its own.** `mnemos hours model <model-id> --hour ours
   --write` is for this agent's one hour, and comes before the model chosen for them all.
 - **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the

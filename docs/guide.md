@@ -1014,9 +1014,12 @@ An hour works in its studio (`~/.mnemos/studio/<agent>`) and is given no other
 folder unless Mnemos's config names it, in `life.read_dirs`: each folder
 relative to your home or absolute, to read and never to write. An hour stops
 at its time or its token ceiling: 60 minutes and 400,000 tokens for its own,
-30 minutes and 200,000 for the day's work. The config sets them for each kind,
-in `life.minutes` and `life.token_ceiling`; an app that runs an hour sets them
-for that hour, over the config, with `MNEMOS_HOUR_MINUTES` and
+30 minutes and 200,000 for the day's work. One stopped before it kept a journal
+entry or a note doesn't count as having looked: the next looks over the same
+days. Nor does a dream that failed or was stopped use up its questions: those
+it left unanswered are asked in the next. The config sets the ceilings for each
+kind, in `life.minutes` and `life.token_ceiling`; an app that runs an hour sets
+them for that hour, over the config, with `MNEMOS_HOUR_MINUTES` and
 `MNEMOS_HOUR_TOKEN_CEILING`; and `mnemos life --max-minutes` and `--max-tokens`
 set them over both. A setting that isn't a number above zero runs no hour, and
 the hour's record says why. In `~/.mnemos/config.json`:

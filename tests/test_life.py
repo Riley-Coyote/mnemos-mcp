@@ -176,6 +176,39 @@ def test_since_is_the_last_done_hour_of_the_same_kind(home):
     assert since_for('ours', records) == records[0]['ended_at']
 
 
+@pytest.mark.parametrize('reason', ['Stopped at the time limit (30 minutes).', 'Stopped at the token ceiling (400,000).'])
+def test_an_hour_cut_short_with_nothing_kept_is_not_where_the_next_looks_from(reason):
+    """It counted as any other, so whatever it was woken to look back on was
+    skipped for good: the next one looked only at what came after it."""
+    from mnemos.life import since_for
+
+    looked = {'kind': 'ours', 'status': 'done', 'store': 'live', 'reason': '', 'journal_ids': [], 'note_ids': [],
+              'ended_at': '2026-10-01T01:00:00+00:00'}
+    cut = {**looked, 'reason': reason, 'ended_at': '2026-10-02T01:00:00+00:00'}
+    assert since_for('ours', [looked, cut]) == looked['ended_at']
+    assert since_for('ours', [looked, cut, cut]) == looked['ended_at']
+    # One that had kept something did look, and one that ended by itself did
+    # too, whatever it kept.
+    for kept in ({'journal_ids': ['j1']}, {'note_ids': ['n1']}, {'reason': ''}):
+        assert since_for('ours', [looked, {**cut, **kept}]) == cut['ended_at']
+
+
+def test_the_hour_after_one_cut_short_looks_over_the_same_days(db, monkeypatch):
+    store = EngramStore(db)
+    try:
+        store.write_note('An old note.', author='agent', kind='noticed', **SCOPE)
+    finally:
+        store.close()
+    before = run(db)
+    assert before['status'] == 'done' and not before['reason']
+    monkeypatch.setenv('FAKE_CLAUDE_SCENARIO', 'tokens')
+    cut = run(db, max_tokens=500)
+    assert cut['reason'].startswith('Stopped at the token ceiling') and not cut['journal_ids']
+
+    monkeypatch.delenv('FAKE_CLAUDE_SCENARIO')
+    assert run(db)['since'] == cut['since'] == before['ended_at']
+
+
 def test_ok_hour_records_everything(db, home, tmp_path):
     record = run(db)
     assert list(record) == RECORD_KEYS

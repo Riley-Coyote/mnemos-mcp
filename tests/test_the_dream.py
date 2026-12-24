@@ -178,6 +178,23 @@ def test_each_question_is_given_in_one_dream(db, home, tmp_path):
     assert [r["kind"] for r in records(home)] == ["dream", "dream"]
 
 
+@pytest.mark.parametrize("ending", ["tokens", "crash"])
+def test_a_dream_that_didnt_get_to_end_uses_up_no_question(db, monkeypatch, ending):
+    """Each question is asked in one dream, and one that failed or was stopped
+    had it all the same: whatever it hadn't come to was never asked again."""
+    fading = capture(db, "The harbour survey moved to Thursdays.")
+    ask(db, "lesson", fading, "This is fading. What did it teach you?")
+    monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", ending)
+    cut = dream(db, max_tokens=500)
+    assert cut["reason"] and len(cut["said"]) == 1 and not cut.get("answered"), cut
+
+    monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", "ok")
+    again = dream(db)
+
+    assert again["status"] == "done" and again["said"] == cut["said"]
+    assert dream(db)["status"] == "skipped", "and that one had it"
+
+
 def test_a_practice_dream_uses_up_nothing(db, home):
     fading = capture(db, "The harbour survey moved to Thursdays.")
     ask(db, "lesson", fading, "This is fading. What did it teach you?")

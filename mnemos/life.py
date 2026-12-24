@@ -311,12 +311,31 @@ def _minute(iso) -> str:
     return f"{(iso or '')[:16].replace('T', ' ')} UTC"
 
 
+# How the reason of an hour that was stopped begins (``_watch``).
+STOPPED = "Stopped at the "
+
+
 def since_for(kind, records) -> str:
+    """Where an hour of this kind looks back to: the end of the last one that
+    looked. One that ran out of its time or tokens with no journal entry and
+    no note is passed over, and the next looks over the same days. Counted as
+    any other, it had whatever it was woken to look back on skipped for good:
+    on a busy machine, one spent its thirty minutes waiting on four searches."""
     for record in reversed(records):
         if (record.get("kind") == kind and record.get("status") == "done"
-                and record.get("store") == "live"):
+                and record.get("store") == "live" and not _came_to_nothing(record)):
             return record["ended_at"]
     return (datetime.now(timezone.utc) - timedelta(hours=FIRST_LOOK_HOURS)).isoformat()
+
+
+def _was_stopped(record) -> bool:
+    """Whether this hour ran out of its time or its tokens."""
+    return str(record.get("reason") or "").startswith(STOPPED)
+
+
+def _came_to_nothing(record) -> bool:
+    """Whether this hour was stopped with no journal entry and no note."""
+    return _was_stopped(record) and not record.get("journal_ids") and not record.get("note_ids")
 
 
 def _records(path, version=""):
@@ -590,10 +609,13 @@ def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes,
 
 def _said_in_dreams(records) -> set[str]:
     """The questions earlier dreams on the live store were given: each is asked
-    in one dream, and then let go (``_dream_material``)."""
+    in one dream, and then let go (``_dream_material``). A dream that failed or
+    was stopped may not have come to them, so what it left unanswered is asked
+    in the next."""
     said: set[str] = set()
     for record in records:
-        if record.get("kind") == "dream" and record.get("store") == "live":
+        if (record.get("kind") == "dream" and record.get("store") == "live"
+                and record.get("status") == "done" and not _was_stopped(record)):
             said.update(i for i in record.get("said") or [] if isinstance(i, str))
     return said
 
@@ -1318,9 +1340,9 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
             f"The hour ran as {seen_model}, not {hour}, so nothing it wrote was kept."
         )
     elif cause == "tokens":
-        status, reason = "done", f"Stopped at the token ceiling ({max_tokens:,})."
+        status, reason = "done", f"{STOPPED}token ceiling ({max_tokens:,})."
     elif cause == "time":
-        status, reason = "done", f"Stopped at the time limit ({max_seconds / 60:g} minutes)."
+        status, reason = "done", f"{STOPPED}time limit ({max_seconds / 60:g} minutes)."
     elif codex and rc != 0:
         status, reason = "failed", f"codex exited with code {rc}: " + (folder / "stderr.txt").read_text()[-400:].strip()
         if result is not None and result.get("is_error"):
