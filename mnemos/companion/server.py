@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 from urllib.parse import unquote, urlsplit
 
+from ..shared_model import this_process_stays
 from .export import UNFILED, Exporter, studio_picture
 
 if TYPE_CHECKING:
@@ -868,6 +869,7 @@ def serve(*, db_path: str | None = None, agent_id: str | None = None, person_id:
     """Serve the log until interrupted (Ctrl-C). Returns the exit status."""
     out = out or sys.stdout
     err = err or sys.stderr
+    this_process_stays()
     exporter = Exporter.for_scope(db_path=db_path, agent_id=agent_id, person_id=person_id,
                                   project_scope=project_scope, person=person)
     try:

@@ -5220,7 +5220,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     file. A check that changes what it checks reports on itself.
     """
     from .simple_runtime import MnemosRuntime, SIMPLE_TOOL_NAMES
+    from .store.embedding_index import load_it_here
 
+    # Whether meaning search can run here, not whether the machine's shared
+    # copy of the model happens to be running now.
+    load_it_here()
     runtime = MnemosRuntime(
         db_path=getattr(args, "db_path", None),
         agent_id=getattr(args, "agent_id", None),
@@ -5533,6 +5537,8 @@ def _print_semantic_status(runtime, watched=None) -> None:
         )
     for detail in details:
         print(f"              {detail}")
+    if semantic and semantic.get("active") and semantic.get("backend") == "local":
+        print(f"              {_shared_copy()}")
     from .simple_runtime import describe_recall_index
     from .watchdog import flagged
 
@@ -5552,6 +5558,27 @@ def _print_semantic_status(runtime, watched=None) -> None:
     print(f"              checked in Python {platform.python_version()} ({sys.executable})")
     for warning in attention:
         print(f"  ATTENTION:  {warning}")
+
+
+def _shared_copy() -> str:
+    """The machine's one copy of the meaning model (``mnemos.shared_model``),
+    as the check-up says it. Starts none."""
+    from . import shared_model
+    from .store.embedding_index import LOCAL_MODEL, _model_files
+
+    files = _model_files()
+    if shared_model.setting() == shared_model.OFF:
+        return f"each session loads its own copy of the model ({shared_model.SETTING}=off)"
+    if shared_model.paths(LOCAL_MODEL, files) is None:
+        return "each session loads its own copy of the model: one can't be shared here"
+    there = shared_model.status(LOCAL_MODEL, files)
+    if there is None and shared_model.held(LOCAL_MODEL, files):
+        return "sessions share one copy of the model; one is running, and it can't be reached from here just now"
+    if there is None:
+        return "sessions share one copy of the model; none is running now, and the next to need it starts it"
+    if there.get("state") != shared_model.READY:
+        return f"sessions share one copy of the model, not ready yet (process {there.get('pid')})"
+    return f"sessions share one copy of the model (process {there.get('pid')}, in use by {there.get('using')} now)"
 
 
 def _print_continuity_status(runtime) -> None:

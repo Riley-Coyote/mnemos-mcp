@@ -17,6 +17,15 @@
   of hours to divide between them. `mnemos hours on all --for <model-id> --write` gives one its own:
   each starts once the others' are over unless you choose a time, looks back to its own last hour,
   opens with its own words, and never waits on another's. The hours already on go to the others.
+- **Your sessions share one copy of the search model.** Every open session loaded its own, with the
+  libraries it needs: twenty-three of them held nearly 8 GB on one Mac. Now the first to need it
+  starts one small process that holds it, about 460 MB, and the others ask that one: a session takes
+  about 90 MB, where it took about 490. Someone with a single session open uses about 60 MB more
+  than before. It leaves half a minute after the last session has closed, and the vectors are the
+  same. On a machine too busy for it to answer, searches go by words until it does, rather than
+  every session loading its own. Where it can't be shared (on Windows, or with
+  `MNEMOS_SHARED_MODEL=off`), each session loads its own, as before; `mnemos doctor` says which it
+  is. Sessions already open keep their own until they restart.
 - **A quiet hour that ran out of time doesn't count as having looked.** One that was stopped with no
   journal entry and no note still moved the mark, so whatever it was woken to look back on was
   skipped for good. The next one now looks over the same days. Each of a dream's questions is asked

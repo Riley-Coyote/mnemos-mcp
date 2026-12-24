@@ -42,10 +42,11 @@ words, with its date and its id. Or nothing, which is the usual answer.
   ``error (<Name>)``, with the times of the last ``FAILURE_TIMES_KEPT`` of
   each. The watchdog reads them (``offered_summary``), and the health card
   names the kind that dominates and what fixes it.
-- **Fast, with meaning.** The session's own Mnemos server keeps the embedding
-  model warm (``CueAnswerer``) and answers on a unix socket named for the
-  Claude Code process that spawned it. The hook finds it by ``CLAUDE_PID``,
-  which Claude Code gives every hook, and which ``/clear`` does not change
+- **Fast, with meaning.** The session's own Mnemos server has the embedding
+  model ready (``CueAnswerer``; the machine's one copy,
+  ``mnemos.shared_model``) and answers on a unix socket named for the Claude
+  Code process that spawned it. The hook finds it by ``CLAUDE_PID``, which
+  Claude Code gives every hook, and which ``/clear`` does not change
   (``/clear`` gives the session a new id, and keeps its MCP servers running
   with the old one). Until the session's own answerer is up (its model takes
   seconds to load, so a first message always came before it), the hook asks
@@ -995,7 +996,7 @@ def hook_in_use(*, days: float = RUN_DAYS) -> bool:
 
 
 class CueAnswerer:
-    """Keeps the embedding model warm and answers cue queries on a unix socket.
+    """Has the embedding model ready and answers cue queries on a unix socket.
 
     Started by the MCP server in either mode (``run_simple_server``,
     ``run_server``), in a background thread. Where the prompt hook is in use
@@ -1006,10 +1007,10 @@ class CueAnswerer:
     is there it asks another session's answerer for the same memories, or
     answers from words. Each answer marks the socket's time, so that hook asks
     the answerer that answered last, the likeliest to be awake. Where the hook
-    isn't in use, loading the model would cost every session several hundred
-    megabytes for nothing, so the socket opens at once and the model loads
-    when the first cue asks; that cue, and any before the model is ready, are
-    told to answer from words.
+    isn't in use, loading the model would cost several hundred megabytes for
+    nothing, so the socket opens at once and the model loads when the first cue
+    asks; that cue, and any before the model is ready, are told to answer from
+    words.
 
     Queries run on the answerer's own read-only connections to the store and
     its index, one at a time, and change nothing. A store locked through a
@@ -1142,8 +1143,8 @@ class CueAnswerer:
         threading.Thread(target=warm, name="mnemos-cue-warm", daemon=True).start()
 
     def _warm(self) -> bool:
-        """Load the embedding model. False when there is no meaning to offer:
-        no backend, or a model that cannot load."""
+        """Have the embedding model ready. False when there is no meaning to
+        offer: no backend, or a model that cannot load."""
         if self._index_factory is not None:
             index = self._index_factory(self.db_path)
         else:
@@ -1152,9 +1153,14 @@ class CueAnswerer:
             index = EmbeddingIndex(db_path=self.db_path, read_only=True)
         if not getattr(index, "available", False):
             return False
-        if not index.verify():
-            log.info("The cue answers from words alone: %s", index.unavailable_reason)
-            return False
+        while not index.verify():
+            if not getattr(index, "still_loading", False):
+                log.info("The cue answers from words alone: %s", index.unavailable_reason)
+                return False
+            # The machine's one copy is still loading, on a busy machine: this
+            # thread has nothing else to do, so it waits for it.
+            if self._stopped.wait(1.0):
+                return False
         self._index = index
         self.warm.set()
         return True

@@ -278,5 +278,7 @@ Without the flags, everything is as it was.
   hours on installs a job on their machine; letting a memory go is asked twice.
 - **Read pictures from the paths given**, and only those.
 - **Keep the process for as long as it shows the notebook**, and close stdin to
-  end it. The meaning model loads once, in the background, as it starts; a
-  search waits for it, nothing else does.
+  end it. The meaning model is made ready in the background as it starts (the
+  one copy the person's sessions share); a search waits for it, nothing else
+  does. On a machine too busy to load it in half a minute, searches go by words
+  until it has.

@@ -50,6 +50,7 @@ from ..simple_runtime import (
     notes_view,
     utc_iso,
 )
+from ..shared_model import this_process_stays
 from ..simple_scope import MnemosScope, resolve_scope
 from ..store.embedding_index import EmbeddingIndex
 from ..store.sqlite_store import ReadOnlyEngramStore
@@ -788,6 +789,7 @@ def serve(
     reconfigure = getattr(stdout, "reconfigure", None)
     if reconfigure is not None:
         reconfigure(encoding="utf-8")
+    this_process_stays()
     interface = Interface(**flags, person=True if as_person else None, strict_scope=strict_scope)
     interface.warm()
     try:

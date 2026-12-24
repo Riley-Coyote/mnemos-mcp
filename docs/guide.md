@@ -79,6 +79,12 @@ belief is ever proposed. To add it later, run
 `pip install "mnemos-continuity[embeddings]"` in the same environment, then
 `mnemos embeddings download` once to fetch the model.
 
+Your sessions share one copy of that model. The first to need it starts a small
+process that holds it, about 460 MB, the others ask that one, and it leaves half
+a minute after the last of them has closed. Where one can't be shared (on
+Windows, or with `MNEMOS_SHARED_MODEL=off`), each session loads its own.
+`mnemos doctor` says which it is.
+
 Twelve tools. Local SQLite. No account, no API key, no service of its own.
 Nothing leaves your machine that you haven't been told about: a model provider,
 Gemini embeddings and the cue's judge only if you turn them on, and the quiet

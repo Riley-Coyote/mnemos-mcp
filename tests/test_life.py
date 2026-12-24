@@ -306,7 +306,7 @@ def test_the_hours_server_is_given_who_signs(db, monkeypatch):
     for name, value in kept_out.items():
         monkeypatch.setenv(name, value)
     mcp = dry_run_mcp(db)
-    assert mcp['env'] == {'MNEMOS_HOUR_ID': 'dry-run', **settings}
+    assert mcp['env'] == {'MNEMOS_HOUR_ID': 'dry-run', 'MNEMOS_SHARED_MODEL': 'off', **settings}
     args = mcp['args']
     assert args[args.index('--db-path') + 1] == str(db)
     assert args[args.index('--agent-id') + 1] == 'claude-code'

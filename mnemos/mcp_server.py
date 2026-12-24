@@ -62,6 +62,7 @@ from .simple_mcp import (
     configure_runtime,
     register_simple_tools,
 )
+from .shared_model import this_process_stays
 from .simple_scope import MnemosScope, resolve_scope, resolve_tool_scope
 
 logger = logging.getLogger("mnemos.mcp")
@@ -1563,6 +1564,7 @@ def run_server(
     if agent_id:
         _default_agent_id = agent_id
         os.environ["MNEMOS_AGENT_ID"] = agent_id
+    this_process_stays()
     configure_runtime(
         db_path=db_path,
         agent_id=agent_id,

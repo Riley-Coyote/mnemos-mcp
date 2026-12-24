@@ -190,6 +190,10 @@ def _isolate_mnemos_env(monkeypatch, tmp_path_factory):
     # the test has finished with. tests/test_saving_does_not_wait.py covers
     # the background, the default.
     monkeypatch.setenv("MNEMOS_MAINTENANCE", "inline")
+    # Each process loads the meaning model itself: a shared copy that a test's
+    # server started would outlive the test by half a minute.
+    # tests/test_one_shared_model.py covers sharing, the default.
+    monkeypatch.setenv("MNEMOS_SHARED_MODEL", "off")
     # And no test reaches a real Jev key (~/.config/jev/api_key): an empty
     # file is no key. A test that needs one names its own.
     monkeypatch.setenv("MNEMOS_JEV_KEY_FILE", os.devnull)

@@ -28,6 +28,7 @@ from .mcp_compat import (
 )
 from .attribution import bind_origin, mcp_origin
 from .package_version import mnemos_version
+from .shared_model import this_process_stays
 from .simple_runtime import MnemosRuntime, RECALL_RESULTS, SIMPLE_TOOL_NAMES, format_health_card
 from .simple_tools import (
     MAX_CAPTURE_CHARS,
@@ -971,6 +972,7 @@ def run_simple_server(
 ) -> None:
     """Start the simple MCP server in stdio mode."""
 
+    this_process_stays()
     configure_runtime(
         db_path=db_path,
         agent_id=agent_id,

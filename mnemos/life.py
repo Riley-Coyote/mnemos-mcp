@@ -1031,7 +1031,7 @@ def _set_aside(studio: Path, folder: Path):
 # (its store, agent, person and scope), nor the hour's own budget and model.
 HOUR_SERVER_ENV = (
     "MNEMOS_AGENT_MODEL", "MNEMOS_PERSON_NAME", "MNEMOS_SHARED_MEMORY", "MNEMOS_SHARED_MEMORY_DB",
-    "MNEMOS_EMBEDDING_PROVIDER", "MNEMOS_EMBEDDING_MODEL",
+    "MNEMOS_EMBEDDING_PROVIDER", "MNEMOS_EMBEDDING_MODEL", "MNEMOS_SHARED_MODEL",
 )
 
 
