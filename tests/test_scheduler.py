@@ -157,6 +157,18 @@ class TestLaunchd:
         assert payload["StartCalendarInterval"] == {"Hour": 3, "Minute": 0}
         assert "StartInterval" not in payload
 
+    def test_a_quiet_hour_is_not_left_what_the_processor_has_over(self):
+        """macOS ran the hours in its background, as it does the upkeep. Beside
+        anything heavy they got next to no processor, and an hour that needs
+        five minutes spent its whole time and was cut short."""
+        def made(job):
+            return plistlib.loads(scheduler.launchd_plist(job, agent_id="nova", mnemos_command="mnemos"))
+
+        for job in scheduler.JOBS:
+            assert (made(job)["ProcessType"], made(job)["LowPriorityIO"]) == ("Background", True)
+        for job in scheduler.hour_jobs():
+            assert (made(job)["ProcessType"], made(job)["LowPriorityIO"]) == ("Standard", False)
+
     def test_labels_are_namespaced_per_agent(self):
         """Two agents on one machine must not overwrite each other's jobs."""
         job = scheduler.JOBS[0]

@@ -2070,7 +2070,8 @@ def _hours_plan(
 
     An hour turned on starts at ``at``'s time for it, else the time it is
     scheduled at now, else the time remembered for it, else its default. Its
-    job is (re)written only when it was off, its time changes, or
+    job is (re)written only when it was off, its time changes, an earlier
+    Mnemos left it in macOS's background (``scheduler.starved_hours``), or
     ``refresh`` asks for every one turned on (``daemon install --hours``).
     ``minutes`` and ``online`` are kept for the hours they name; an hour
     turned on from off is kept offline unless ``online`` says otherwise.
@@ -2098,6 +2099,7 @@ def _hours_plan(
         whose, error = _whose_hours(scope, version, turn, now)
         if error:
             return {"error": error}
+    starved = scheduler.starved_hours(scope.agent_id, version)
     times: dict[str, tuple[int, int]] = {}
     steps: dict[str, dict] = {}
     for kind in _state.HOUR_KINDS:
@@ -2109,7 +2111,8 @@ def _hours_plan(
             used = at.get(kind) or _state.parse_clock(hour["at"]) or _state.DEFAULT_AT[kind]
             times[kind] = used
             step["at"] = _state.clock_text(used)
-            step["reschedule"] = refresh or not hour["on"] or step["at"] != hour["at"]
+            step["starved"] = kind in starved
+            step["reschedule"] = refresh or not hour["on"] or step["at"] != hour["at"] or step["starved"]
             step["minutes"] = minutes.get(kind)
             if kind in _state.ONLINE_KINDS:
                 step["online"] = online.get(kind, None if hour["on"] else False)
@@ -2277,6 +2280,8 @@ def _hours_changes(plan: dict) -> list[str]:
             changed.append(f"now up to {minutes} minutes (was {was['minutes']})")
         if online is not None and online != was["online"]:
             changed.append("now online" if online else "now offline")
+        if step.get("starved"):
+            changed.append("scheduled again, out of the Mac's background, where a busy machine starved it")
         lines.append(f"{name}: " + ("; ".join(changed) if changed else "already on, as it is"))
     if plan.get("version"):
         lines = [f"{_called_version(plan['version'])}'s own, {line}" for line in lines]

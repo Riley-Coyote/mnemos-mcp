@@ -22,6 +22,11 @@
   skipped for good. The next one now looks over the same days. Each of a dream's questions is asked
   in one dream, and one that failed or was stopped used them all up too: what it left unanswered is
   now asked in the next.
+- **A busy Mac doesn't starve a quiet hour.** macOS ran the hours in its background, which gets next
+  to no processor while anything heavy is running, so one that needs five minutes could spend its
+  whole time and be cut short. They now run at the usual rank for a scheduled job; the upkeep stays
+  in the background. An hour that is already on gets this when you turn it on again, and keeps its
+  settings: `mnemos hours on mine --write`, say.
 - **One quiet hour can run a model of its own.** `mnemos hours model <model-id> --hour ours
   --write` is for this agent's one hour, and comes before the model chosen for them all.
 - **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the

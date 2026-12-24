@@ -92,6 +92,24 @@ def _legacy(launchd) -> None:
     (folder / state.CHOICE_FILE).write_text('{"choice": "yes"}\n')
 
 
+def test_an_hour_left_in_the_background_comes_out_when_it_is_turned_on_again(launchd, claude, capsys):
+    """Every hour an earlier Mnemos scheduled runs there, and one that is on
+    was otherwise left as it is."""
+    _legacy(launchd)
+    for label in (MINE, OURS):
+        (_agents() / f"{label}.plist").write_bytes(plistlib.dumps({**_plist(label), "ProcessType": "Background"}))
+    assert state.record_hour("nova", "mine", at="08:00", minutes=45, online=True)
+
+    assert _hours("on", "mine", "--write") == 0
+
+    assert "its own hour: scheduled again" in capsys.readouterr().out
+    assert _plist(MINE)["ProcessType"] == "Standard" and _at(MINE) == (8, 0)
+    assert state.hour_settings("nova")["mine"] == {"at": "08:00", "minutes": 45, "online": True}
+    assert _plist(OURS)["ProcessType"] == "Background", "one nobody named stays as it is"
+    assert _hours("on", "mine", "--write") == 0
+    assert "its own hour: already on, as it is" in capsys.readouterr().out
+
+
 # ── The one record ──
 
 

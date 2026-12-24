@@ -70,6 +70,11 @@ class SchedulerJob:
             )
 
     @property
+    def is_an_hour(self) -> bool:
+        """Whether this is a quiet hour, not upkeep."""
+        return self.args[:1] == ("life",)
+
+    @property
     def schedule_description(self) -> str:
         if self.daily_at is not None:
             return f"daily at {self.daily_at[0]:02d}:{self.daily_at[1]:02d}"
@@ -229,6 +234,15 @@ def _read_plist(path: Path) -> dict:
     except Exception:  # plistlib passes on whatever its parser raised
         return {}
     return said if isinstance(said, dict) else {}
+
+
+def starved_hours(agent_id: str, version: str = "") -> set[str]:
+    """Which of these hours an earlier Mnemos left in macOS's background
+    (``launchd_plist``): each is scheduled again when it is next turned on."""
+    if detect_backend() != "launchd":
+        return set()
+    return {hour_kind(job) for job in hour_jobs(version=version)
+            if _read_plist(launchd_plist_path(agent_id, job)).get("ProcessType") == "Background"}
 
 
 def version_hours(agent_id: str) -> dict[str, list[str]]:
@@ -441,10 +455,13 @@ def launchd_plist(
         "RunAtLoad": False,
         "StandardOutPath": log,
         "StandardErrorPath": log,
-        "ProcessType": "Background",
-        # Missed runs (laptop asleep) should still happen once on wake
-        # rather than being silently skipped until the next interval.
-        "LowPriorityIO": True,
+        # Upkeep can wait for the machine to be free. An hour has a time to end
+        # by, and what macOS runs in its background gets next to no processor
+        # while anything else wants it: beside a video rendering, a memory
+        # server started from a Background job had kept nothing after 70
+        # seconds, where it took 11 from a Standard one and 3 in a session.
+        "ProcessType": "Standard" if job.is_an_hour else "Background",
+        "LowPriorityIO": not job.is_an_hour,
     }
     if working_dir:
         payload["WorkingDirectory"] = working_dir
