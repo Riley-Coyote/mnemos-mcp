@@ -213,6 +213,12 @@ def until(what, seconds: float = WAIT):
     raise AssertionError("it never came")
 
 
+def running() -> dict:
+    """What the copy says of itself, once it answers: on a busy machine, one
+    that was just started takes a moment to open its socket."""
+    return until(holder)
+
+
 def alive(pid: int) -> bool:
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith("Z")
@@ -332,7 +338,7 @@ def test_the_session_that_started_it_can_be_closed(libs, servers, closed):
         first.process.wait(timeout=WAIT)
 
     second.call("mnemos_capture", content="The ferry leaves at nine.")
-    assert holder()["pid"] == there["pid"], "the other keeps the same one"
+    assert running()["pid"] == there["pid"], "the other keeps the same one"
     assert len(libs.said("load")) == 1
 
 
@@ -399,11 +405,11 @@ def test_one_process_can_ask_from_many_threads(session):
 
 def test_a_text_the_model_cannot_read_fails_alone(session):
     index = ei.EmbeddingIndex()
-    pid = holder()["pid"]
+    pid = running()["pid"]
     assert index._embed("unreadable") is None
     assert "it can't read this" in index.status()["last_error"]
     assert index._embed("The lamp is on the shelf.") is not None
-    assert holder()["pid"] == pid
+    assert running()["pid"] == pid
     assert index.available
 
 
@@ -481,21 +487,21 @@ def test_one_the_system_holds_back_gives_way_to_a_session(session, monkeypatch):
     monkeypatch.setattr(sm, "_held_back", lambda: 11)
     agent = sm.SharedModel(ei.LOCAL_MODEL, *named())
     assert agent.encode("ready").tolist() == own_way("ready")
-    slow = holder()
+    slow = running()
     assert slow["held_back"] == 11
     # Another that is held back as much has nothing better to offer.
     sm.SharedModel(ei.LOCAL_MODEL, *named()).wait(WAIT)
-    assert holder()["pid"] == slow["pid"]
+    assert running()["pid"] == slow["pid"]
 
     monkeypatch.setattr(sm, "_held_back", lambda: 0)
     index = ei.EmbeddingIndex()
 
     assert index._embed("a question") == own_way("a question")
-    quick = holder()
+    quick = running()
     assert quick["pid"] != slow["pid"] and quick["held_back"] == 0
     monkeypatch.setattr(sm, "_held_back", lambda: 11)
     assert agent.encode("again").tolist() == own_way("again")
-    assert holder()["pid"] == quick["pid"] and len(session.said("load")) == 2, "and the agent uses that one too"
+    assert running()["pid"] == quick["pid"] and len(session.said("load")) == 2, "and the agent uses that one too"
 
 
 def test_one_in_the_systems_background_never_starts_it(session, monkeypatch, caplog):
@@ -570,7 +576,7 @@ def test_the_check_up_says_who_holds_it(session):
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
     assert _shared_copy() == (
-        f"sessions share one copy of the model (process {holder()['pid']}, in use by 1 now)"
+        f"sessions share one copy of the model (process {running()['pid']}, in use by 1 now)"
     )
     named()[0].unlink()
     assert "one is running, and it can't be reached" in _shared_copy()
@@ -581,7 +587,7 @@ def test_it_is_private_and_carries_no_keys(session, monkeypatch):
     monkeypatch.setenv("MNEMOS_PERSON_NAME", "Ada")
     ei.EmbeddingIndex()._embedder.embed("ready")
     (pid, line), = session.said("env")
-    assert pid == holder()["pid"]
+    assert pid == running()["pid"]
     carried = set(line.split())
     assert not carried & {"ANTHROPIC_API_KEY", "MNEMOS_PERSON_NAME"}
     assert {"HOME", sm.SETTING} <= carried
@@ -596,7 +602,7 @@ def test_it_leaves_once_nobody_uses_it(session, monkeypatch):
     in_the_holder(monkeypatch, LINGER_SECONDS=0.5)
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     time.sleep(1.5)
     assert alive(pid), "a session that asks nothing still keeps it"
 
@@ -606,19 +612,19 @@ def test_it_leaves_once_nobody_uses_it(session, monkeypatch):
     path, lock = named()
     assert not path.exists()
     assert index._embedder.embed("again") == own_way("again"), "and the next to need it starts another"
-    assert holder()["pid"] != pid
+    assert running()["pid"] != pid
 
 
 def test_killed_while_in_use_it_is_replaced(session):
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     os.kill(pid, signal.SIGKILL)
     until(lambda: not alive(pid))
 
     assert index._embedder.embed("The lamp is on the shelf.") == own_way("The lamp is on the shelf.")
 
-    assert holder()["pid"] != pid
+    assert running()["pid"] != pid
     assert os.getpid() not in [p for p, _ in session.said("load")], "no copy of its own for that"
 
 
@@ -641,7 +647,7 @@ def test_a_socket_cleared_away_is_noticed(session, monkeypatch, busy):
     in_the_holder(monkeypatch, LOOK_SECONDS=0.5)
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     named()[0].unlink()
 
     def gone() -> bool:
@@ -651,7 +657,7 @@ def test_a_socket_cleared_away_is_noticed(session, monkeypatch, busy):
 
     until(gone)
     assert index._embedder.embed("again") == own_way("again")
-    assert holder()["pid"] != pid
+    assert running()["pid"] != pid
 
 
 def test_many_at_once_start_one(session):
@@ -703,14 +709,14 @@ def test_opening_an_index_does_not_wait_out_a_long_load(session, monkeypatch):
 
     index = ei.EmbeddingIndex()
 
-    assert index.available and holder()["state"] == sm.LOADING
+    assert index.available and running()["state"] == sm.LOADING
     assert index._embed("The lamp") == own_way("The lamp"), "the first asking waits for it"
 
 
 def test_an_answer_that_is_late_is_never_taken_for_the_next(session, monkeypatch):
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     monkeypatch.setattr(sm, "ANSWER_SECONDS", 0.3)
     monkeypatch.setattr(sm, "SLOW_SECONDS", 0.3)
     session.set("encode_seconds", 1)
@@ -720,7 +726,7 @@ def test_an_answer_that_is_late_is_never_taken_for_the_next(session, monkeypatch
     session.clear("encode_seconds")
 
     assert until(lambda: index._embed("the second")) == own_way("the second")
-    assert holder()["pid"] == pid and len(session.said("load")) == 1
+    assert running()["pid"] == pid and len(session.said("load")) == 1
 
 
 def test_after_one_late_answer_the_next_waits_only_a_moment(session, monkeypatch):
@@ -825,7 +831,7 @@ def test_a_failure_from_another_place_says_nothing_about_this_one(session, monke
 
     assert ours.encode("a question").tolist() == own_way("a question")
     theirs, = [pid for pid, _ in session.said("failed")]
-    assert [pid for pid, _ in session.said("load")] == [theirs, holder()["pid"]]
+    assert [pid for pid, _ in session.said("load")] == [theirs, running()["pid"]]
 
 
 def test_one_that_keeps_going_away_is_given_up(session, monkeypatch):
@@ -852,7 +858,7 @@ def test_a_model_that_stops_working_is_replaced(session):
     fail every session for as long as any stayed open."""
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     session.set("sick", "yes")
     assert index._embed("The lamp is on the shelf.") is None
     until(lambda: not alive(pid))
@@ -865,7 +871,7 @@ def test_an_answer_that_never_comes_ends_it(session, monkeypatch):
     in_the_holder(monkeypatch, STUCK_SECONDS=1)
     monkeypatch.setattr(sm, "ANSWER_SECONDS", 0.3)
     index = ei.EmbeddingIndex()
-    pid = holder()["pid"]
+    pid = running()["pid"]
     session.set("encode_seconds", 600)
     assert index._embed("the first") is None
     until(lambda: not alive(pid))
@@ -877,7 +883,7 @@ def test_an_answer_that_never_comes_ends_it(session, monkeypatch):
 def test_a_process_that_may_not_use_the_socket_does_not_wait(session, monkeypatch):
     """A sandbox, say: it waited half a minute for a socket it is refused."""
     ei.EmbeddingIndex()._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     os.chmod(named()[0], 0)
     began = time.monotonic()
 
@@ -963,13 +969,16 @@ def test_a_start_that_fails_costs_nothing_but_the_sharing(session, monkeypatch):
 def test_a_stranger_on_the_socket_is_let_go(session):
     index = ei.EmbeddingIndex()
     index._embedder.embed("ready")
-    pid = holder()["pid"]
+    pid = running()["pid"]
     for said in (b"GET / HTTP/1.1\r\n\r\n", b"\xff" * 64, b"\x00\x00\x00\x02\x00\x00\x00\x00[]", b""):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.connect(str(named()[0]))
             sock.sendall(said)
             sock.shutdown(socket.SHUT_WR)
             sock.settimeout(WAIT)
-            assert sock.recv(100) == b""
+            try:
+                assert sock.recv(100) == b""
+            except ConnectionResetError:
+                pass  # what Linux calls it, with some of what was said unread
     assert index._embedder.embed("again") == own_way("again")
-    assert until(lambda: holder()["using"] == 1) and holder()["pid"] == pid
+    assert until(lambda: running()["using"] == 1) and running()["pid"] == pid
