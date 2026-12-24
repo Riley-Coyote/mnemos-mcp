@@ -40,8 +40,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import signal
-import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -1578,25 +1576,21 @@ def run_server(
     # And the runtime the simple tools use, opened before the first call.
     _simple_mcp.start_warm_up()
 
-    def _shutdown(signum, frame):
+    def close() -> None:
         logger.info("Shutting down MCP server...")
         if answerer is not None:
             answerer.stop()
-        if _simple_mcp._runtime is not None:
-            _simple_mcp._runtime.close()
+        _simple_mcp.close_runtime()
         _close_advanced_store()
-        sys.exit(0)
 
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
-    _init_store(
-        resolve_scope(
-            db_path=db_path,
-            agent_id=agent_id,
-            person_id=person_id,
-            project_scope=project_scope,
-        ).db_path
-    )
-    logger.info("Mnemos MCP server starting (stdio mode)")
-    mcp.run()
+    with _simple_mcp.stop_when_told(close):
+        _init_store(
+            resolve_scope(
+                db_path=db_path,
+                agent_id=agent_id,
+                person_id=person_id,
+                project_scope=project_scope,
+            ).db_path
+        )
+        logger.info("Mnemos MCP server starting (stdio mode)")
+        mcp.run()

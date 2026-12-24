@@ -6,10 +6,15 @@ agent-friendly tool set. Advanced/admin tools remain in ``mnemos.mcp_server``.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+import faulthandler
 import inspect
 from functools import wraps
 import logging
+import os
 import signal
 import sys
 import threading
@@ -888,6 +893,75 @@ def start_cue_answerer() -> Any:
         return None
 
 
+# How long a server that was told to stop has to finish what it is doing.
+STOP_SECONDS = 2.0
+
+
+@contextmanager
+def stop_when_told(close: Callable[[], None]) -> Iterator[None]:
+    """While what is inside runs, a stop signal (SIGTERM, Ctrl-C) ends this
+    process: it finishes the call it is in, runs ``close`` on what it holds,
+    and goes.
+
+    Not inside the signal's own handler. That runs wherever the main thread
+    is, and in a save it can be inside SQLite, which calls back into Python:
+    closing the store there crashed the process and lost the save, and an exit
+    raised there was dropped, so the server stayed. The event loop runs every
+    call, so what it is given to run next comes after the one in hand.
+
+    And not by an ordinary exit, which waits for the thread that reads the
+    pipe, as that waits for the session's next word: once it had answered a
+    call, a server told to stop with its pipe still open never went. One that
+    a session left behind was there two and a half days later.
+
+    Whatever it is doing, it is ended ``STOP_SECONDS`` after the signal
+    (``_last_resort``). Nothing is half-kept by that: a save is one
+    transaction, whole or not at all. A server whose pipe closed goes by
+    itself, and from then on its process answers signals as it did before: it
+    may have more to do."""
+
+    def go() -> None:
+        try:
+            close()
+        finally:
+            os._exit(0)
+
+    def told(signum: int, frame: Any) -> None:
+        _last_resort()
+        try:
+            asyncio.get_running_loop().call_soon_threadsafe(go)
+        except RuntimeError:  # it isn't serving, and can leave as anything does
+            sys.exit(0)
+
+    before = {number: signal.signal(number, told) for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    except SystemExit:
+        close()
+        raise
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler or signal.SIG_DFL)
+
+
+def _last_resort() -> None:
+    """End this process ``STOP_SECONDS`` from now, whatever it is in. The timer
+    needs nothing of Python's, which a call that never comes back may hold."""
+    faulthandler.dump_traceback_later(STOP_SECONDS, file=open(os.devnull, "w"), exit=True)
+
+
+def close_runtime() -> None:
+    """Close the simple tools' runtime, unless another thread is still at work
+    with it (``start_warm_up``): a connection closed under one can crash."""
+    if not _runtime_lock.acquire(timeout=STOP_SECONDS / 2):
+        return
+    try:
+        if _runtime is not None:
+            _runtime.close()
+    finally:
+        _runtime_lock.release()
+
+
 def run_simple_server(
     *,
     db_path: str | None = None,
@@ -907,16 +981,12 @@ def run_simple_server(
     answerer = start_cue_answerer()
     start_warm_up()
 
-    def _shutdown(signum, frame):
+    def close() -> None:
         logger.info("Shutting down Mnemos simple MCP server...")
         if answerer is not None:
             answerer.stop()
-        if _runtime is not None:
-            _runtime.close()
-        sys.exit(0)
+        close_runtime()
 
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
-    logger.info("Mnemos simple MCP server starting with tools: %s", ", ".join(SIMPLE_TOOL_NAMES))
-    simple_mcp.run()
+    with stop_when_told(close):
+        logger.info("Mnemos simple MCP server starting with tools: %s", ", ".join(SIMPLE_TOOL_NAMES))
+        simple_mcp.run()

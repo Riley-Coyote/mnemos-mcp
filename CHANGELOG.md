@@ -27,6 +27,9 @@
   whole time and be cut short. They now run at the usual rank for a scheduled job; the upkeep stays
   in the background. An hour that is already on gets this when you turn it on again, and keeps its
   settings: `mnemos hours on mine --write`, say.
+- **A server that is told to stop goes.** Once it had answered a call, a stop signal didn't end it
+  for as long as its pipe stayed open, and one could be left behind for days. Told in the middle of
+  a save, it could crash and lose it. Now it finishes the save, closes the memory and goes.
 - **One quiet hour can run a model of its own.** `mnemos hours model <model-id> --hour ours
   --write` is for this agent's one hour, and comes before the model chosen for them all.
 - **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the

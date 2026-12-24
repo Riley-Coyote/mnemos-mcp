@@ -1,5 +1,6 @@
 """Shared test fixtures for Mnemos."""
 import os
+import sys
 import tempfile
 import pytest
 
@@ -14,6 +15,30 @@ try:
     import mcp.client.stdio  # noqa: F401
 except ImportError:  # pragma: no cover - mcp is a core dependency
     pass
+
+
+def pytest_configure(config):
+    """A run that something in it ended partway fails, and says so.
+
+    ``os._exit(0)`` in the run's own process leaves no failure, no summary and
+    a success. Two of the suite's four parts went half unrun that way, and
+    passed, while a server's last resort was being written (2026-12-24,
+    ``simple_mcp._last_resort``). A process a test starts or forks ends as it
+    likes.
+    """
+    run, end = os.getpid(), os._exit
+    capture = config.pluginmanager.getplugin("capturemanager")
+
+    def aloud(code: int = 0) -> None:
+        if os.getpid() == run:
+            if capture is not None:
+                capture.suspend_global_capture(in_=True)
+            test = os.environ.get("PYTEST_CURRENT_TEST", "no test")
+            print(f"\nThe test run was ended partway, during {test}.", file=sys.stderr, flush=True)
+            code = code or 1
+        end(code)
+
+    os._exit = aloud
 
 
 _THIS_MACHINE = {None, "", "127.0.0.1", "::1", "localhost", "0.0.0.0", "::"}
