@@ -33,6 +33,12 @@
   write can change is kept between messages, 5 MB a session, and read again the moment anything is
   written, by any process. What comes back is the same, in the same order. A message of many pages
   can still run out of time with the judge on.
+- **The check-up says why nothing came.** With the judge on, every message it couldn't answer was
+  counted as having no server to ask, and you were told to restart the session, whatever had
+  happened. Each is now counted as what it was (out of time, a busy store, a model still loading, a
+  server on other code, or none), with the advice that fits. Lines found too late to be judged were
+  put down to the judge, which hid them; they count as the server's own. The ones already counted
+  under the old name say no reason.
 - **A quiet hour that ran out of time doesn't count as having looked.** One that was stopped with no
   journal entry and no note still moved the mark, so whatever it was woken to look back on was
   skipped for good. The next one now looks over the same days. Each of a dream's questions is asked

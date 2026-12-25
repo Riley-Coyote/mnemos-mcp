@@ -632,9 +632,10 @@ def test_the_answerer_fits_the_judge_inside_what_the_hook_waits(tmp_path, meanin
     shown, how = answerer._judged_lines(MESSAGE, lines, by=time.monotonic() + 0.2)
     assert how == "shown" and judge.calls[-1]["timeout"] <= 0.2
     calls = len(judge.calls)
-    assert answerer._judged_lines(MESSAGE, lines, by=time.monotonic() + 0.01) == ([], "timeout")
+    assert answerer._judged_lines(MESSAGE, lines, by=time.monotonic() + 0.01) == ([], cue.NO_TIME)
     assert len(judge.calls) == calls, "no time left: Jev isn't asked"
-    assert answerer.judge_counts()["timeouts"] == 1
+    counts = answerer.judge_counts()
+    assert (counts["no_time"], counts["timeouts"]) == (1, 0), "not Jev's timeout: it was never asked"
 
     assert cue._wait(0.5) == 0.5
     for odd in (None, True, "0.5", float("nan"), -1, 0, 100):

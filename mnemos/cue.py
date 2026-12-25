@@ -39,7 +39,8 @@ words, with its date and its id. Or nothing, which is the usual answer.
   none, it spoke another protocol, or no server can open a socket under a
   path that long), those it answered with nothing (silences), and those it
   could not answer (failures), by kind: ``timeout``, ``busy`` or
-  ``error (<Name>)``, with the times of the last ``FAILURE_TIMES_KEPT`` of
+  ``error (<Name>)``, and with the judge on, whatever kept the session's
+  server from having it judged (the same reasons), with the times of the last ``FAILURE_TIMES_KEPT`` of
   each. The watchdog reads them (``offered_summary``), and the health card
   names the kind that dominates and what fixes it.
 - **Fast, with meaning.** The session's own Mnemos server has the embedding
@@ -77,7 +78,9 @@ words, with its date and its id. Or nothing, which is the usual answer.
   shows at most ``CUE_LINES`` of those Jev scores at
   least ``CUE_JUDGE_THRESHOLD``, the likeliest first. On a timeout or an error
   it shows nothing, and so it does without an answerer that judged: quiet beats
-  noisy. The answerer counts every outcome for the health card, and keeps the
+  noisy. Either is a failure, counted under what happened: ``judge timeout`` and
+  ``judge error`` are Jev's own, and an answerer that took so long to find the
+  lines that Jev couldn't be asked is a ``timeout`` like any other. The answerer counts every outcome for the health card, and keeps the
   outcomes of the last ``JUDGE_CALLS_KEPT`` calls (when, and answered, timed
   out or failed; nothing else) in one row of the store (``JUDGE_CALLS_KEY``),
   so that repeated failures are seen from every session and by
@@ -204,6 +207,13 @@ NO_ANSWERER = "no answerer"
 WARMING = "warming"
 ANOTHER_PROTOCOL = "another protocol"
 SOCKET_TOO_LONG = "socket path too long"
+# With the judge on, those same reasons are failures: nothing shows without an
+# answerer that judged. Until 2026-12-24 every one of them was counted as
+# UNSAID, whatever it was, and the check-up told the person to restart the
+# session; asked again in the hook's own window, all 27 of the misses on the
+# maintainer's machine were timeouts. What was counted so says no reason, and
+# reads as NOT_NAMED (``offered_summary``).
+UNSAID = "no answerer judged"
 # Who answered, in an offer, when it wasn't the session's own answerer: its
 # own was not up yet, and another session's for the same memories was.
 ANOTHER_SESSION = "another session"
@@ -221,10 +231,12 @@ CUE_JUDGE_THRESHOLD = 0.8
 # allows (there is no answering from words then), less this slack for what it
 # does after; the answerer gives Jev at most ``jev.TIMEOUT`` of what the hook
 # said it would wait, less this same slack for its reply. With less than
-# ``JUDGE_MIN_SECONDS`` left, Jev isn't asked at all, and that counts as a
-# timeout: the fastest of 148 calls in the live check took 126 ms.
+# ``JUDGE_MIN_SECONDS`` left, Jev isn't asked at all (the fastest of 148 calls
+# in the live check took 126 ms): the answerer says NO_TIME, and the hook counts
+# a timeout, the answerer's own and not Jev's.
 JUDGE_MARGIN = 0.03
 JUDGE_MIN_SECONDS = 0.1
+NO_TIME = "no-time"
 # The payload Claude Code sends on stdin, at most.
 PAYLOAD_BYTES = 1_048_576
 
@@ -611,7 +623,7 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
     didn't look at, which are none of those. A file written before messages
     were counted gives its offers only; one written before failures were
     counted by kind gives its newest under its reason and the rest as ``not
-    named``."""
+    named``, as does one that counted them all as UNSAID."""
     summary: dict[str, Any] = {
         "sessions": 0, "messages": 0, "offers": 0, "offered": 0, "silences": 0,
         "failures": 0, "last_failure": None, "answered_by": {}, "by_via": {},
@@ -663,6 +675,7 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
         if unnamed > 0 and not kinds and isinstance(data.get("last_failure"), str) and data["last_failure"]:
             kinds[data["last_failure"]] = 1  # the newest one's reason is known
             unnamed -= 1
+        unnamed += kinds.pop(UNSAID, 0)
         if unnamed > 0:
             kinds[NOT_NAMED] = kinds.get(NOT_NAMED, 0) + unnamed
         for kind, count in kinds.items():
@@ -670,7 +683,8 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
         for reason, count in _counts_of(data.get("words_because")).items():
             summary["words_because"][reason] = summary["words_because"].get(reason, 0) + count
         if failures and isinstance(data.get("last_failure"), str) and changed >= newest_failure:
-            newest_failure, summary["last_failure"] = changed, data["last_failure"]
+            last = data["last_failure"]
+            newest_failure, summary["last_failure"] = changed, NOT_NAMED if last == UNSAID else last
     return summary
 
 
@@ -1066,10 +1080,11 @@ class CueAnswerer:
         self._keeping = threading.Lock()
         self._judged: dict[str, Any] = {
             # Messages the hook asked to have judged; those with nothing to
-            # judge (no call); calls made; calls that answered; lines shown;
-            # answered calls that showed nothing; timeouts; errors (a missing
-            # key or an unusable answer among them), the last one's kind.
-            "messages": 0, "no_candidates": 0, "calls": 0, "answered": 0,
+            # judge (no call); those whose lines were found too late to ask (no
+            # call); calls made; calls that answered; lines shown; answered
+            # calls that showed nothing; timeouts; errors (a missing key or an
+            # unusable answer among them), the last one's kind.
+            "messages": 0, "no_candidates": 0, "no_time": 0, "calls": 0, "answered": 0,
             "shown": 0, "none_shown": 0, "timeouts": 0, "errors": 0,
             "last_failure": None,
         }
@@ -1308,17 +1323,18 @@ class CueAnswerer:
         """What the cue shows of ``lines`` once judged: at most ``CUE_LINES``
         scoring at least ``CUE_JUDGE_THRESHOLD``, the likeliest first, each
         with its score; and how the judging went ("shown", "none",
-        "no-candidates", "timeout" or "error"). One call, which must end by
-        ``by`` (a ``time.monotonic()`` value) and never outlasts
-        ``jev.TIMEOUT``. On a timeout or an error, nothing."""
+        "no-candidates", "timeout", "error", or NO_TIME, when too little was
+        left to ask). One call, which must end by ``by`` (a
+        ``time.monotonic()`` value) and never outlasts ``jev.TIMEOUT``. On a
+        timeout or an error, nothing."""
         self._count(messages=1)
         if not lines:
             self._count(no_candidates=1)
             return [], "no-candidates"
         room = min(jev.TIMEOUT, by - time.monotonic())
         if room < JUDGE_MIN_SECONDS:
-            self._count(timeouts=1, last_failure="timeout")
-            return [], "timeout"
+            self._count(no_time=1)
+            return [], NO_TIME
         judge = self._judge or jev.ask
         self._count(calls=1)
         try:
@@ -1467,6 +1483,8 @@ def judge_health(answerer: Any = None, environ: Mapping[str, str] | None = None)
         if counts.get("messages"):
             line += (f" This session: {counts['calls']} asked, {counts['timeouts']} timed out, "
                      f"{counts['errors']} failed, and the cue showed nothing for those.")
+            if counts.get("no_time"):
+                line += f" {counts['no_time']} not asked: finding the lines took too long."
     return {**status, "counts": counts, "line": line}
 
 
@@ -1594,8 +1612,12 @@ def prompt_hook(
                 )
                 ruled = reply is not None and reply.get("judge") == jev.JEV
                 lines, via = (_valid_lines(reply["lines"]) if ruled else []), jev.JEV
-                if not ruled:
-                    failure = "no answerer judged"
+                if reply is None:
+                    failure = asked.get("reason") or NO_ANSWERER
+                elif not ruled:
+                    failure = ANOTHER_PROTOCOL  # older code, which can't judge
+                elif reply.get("judged") == NO_TIME:
+                    failure = TIMEOUT
                 elif reply.get("judged") in ("timeout", "error"):
                     failure = f"judge {reply['judged']}"
             else:
