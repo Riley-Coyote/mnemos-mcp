@@ -121,6 +121,15 @@ class _Graph(EngramStore):
     def live_memory_lessons(self, **_scope):
         return {}  # A collective graph has no lessons or beliefs to elicit.
 
+    def _read_live(self, conn, scope):
+        return (
+            conn.execute(
+                "SELECT id, state, content, '', '', 0 FROM engrams "
+                "WHERE state IN ('active', 'dormant') ORDER BY created_at DESC, id DESC"
+            ).fetchall(),
+            conn.execute("SELECT rowid, id FROM engrams_fts").fetchall(),
+        )
+
 
 def _index(target, *, read_only=True):
     from .store.embedding_index import EmbeddingIndex

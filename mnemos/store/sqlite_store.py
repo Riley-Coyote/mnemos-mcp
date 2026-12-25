@@ -31,6 +31,7 @@ from ..file_security import secure_directory, secure_file
 from ..place import nearness
 from .embedding_index import PASSAGE_TABLE_SQL
 from .fts import is_common
+from .live import LiveMemories, live_memories
 from ..core.engram import Connection, Engram, VersionRef
 from ..core.belief import Belief
 from ..core.emotional_state import EmotionalState
@@ -2124,6 +2125,43 @@ class EngramStore:
                 lessons[engram_id] = lesson
         return lessons
 
+    def live_memories(
+        self, *, agent_id: str, person_id: str, project_scope: str
+    ) -> LiveMemories:
+        """What recall and the cue ask of every memory they may return in one
+        exact scope, on every question: ``LiveMemories``, kept between
+        questions until anything is written to the store, by any process, and
+        then read again."""
+        return live_memories(self, (agent_id, person_id, project_scope), self._read_live)
+
+    def _read_live(
+        self, conn: sqlite3.Connection, scope: tuple[Any, ...],
+    ) -> tuple[list[tuple[Any, ...]], list[tuple[int, str]]]:
+        """The rows ``LiveMemories.update`` takes in. A store opened read-only
+        from before a column existed has nothing in it."""
+        rows = conn.execute(
+            f"""SELECT created_at, id, state, content, {self._impact_sql(conn)} FROM engrams
+               WHERE state IN ('active', 'dormant') AND owner_agent_id = ?
+                 AND person_id = ? AND project_scope = ?""",
+            scope,
+        ).fetchall()
+        # Newest first. Sorted here: SQLite's sorter carries every row's words
+        # along, which took as long again as reading them.
+        rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return [tuple(row)[1:] for row in rows], conn.execute("SELECT rowid, id FROM engrams_fts").fetchall()
+
+    @staticmethod
+    def _impact_sql(conn: sqlite3.Connection) -> str:
+        """The impact, its source and the standing mark, for a SELECT, each as
+        this store has it."""
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(engrams)")}
+        whole = {"impact", "impact_source"} <= columns  # else it has no lessons
+        return ", ".join((
+            "impact" if whole else "''",
+            "impact_source" if whole else "''",
+            "standing" if "standing" in columns else "0",
+        ))
+
     def get_engram_in_scope(
         self, engram_id: str, *, agent_id: str, person_id: str, project_scope: str
     ) -> Engram | None:
@@ -2614,25 +2652,20 @@ class EngramStore:
             for r in rows
         ]
 
-    def get_connections_to(self, engram_id: str) -> list[Connection]:
-        """Every connection TO an engram, each as a ``Connection`` whose
-        ``target_id`` is the other end: the memory the link comes from.
-        Recall's resonance walks links both ways, so what supports a memory
-        is as near to it as what it supports (``idx_connections_target``)."""
-        conn = self._get_conn()
-        rows = conn.execute(
-            "SELECT * FROM connections WHERE target_id = ?", (engram_id,)
+    def links_of(self, engram_id: str) -> list[tuple[str, str, float]]:
+        """Every link of a memory, walked both ways, as ``(the other end,
+        relation, strength)``. Recall's resonance walks links both ways, as
+        what supports a memory is as near to it as what it supports
+        (``idx_connections_target``), and asks this of about a hundred
+        memories a question."""
+        cursor = self._get_conn().cursor()
+        cursor.row_factory = None  # plain tuples
+        return cursor.execute(
+            "SELECT target_id, relation, strength FROM connections WHERE source_id = ? "
+            "UNION ALL "
+            "SELECT source_id, relation, strength FROM connections WHERE target_id = ?",
+            (engram_id, engram_id),
         ).fetchall()
-        return [
-            Connection(
-                target_id=r["source_id"],
-                relation=r["relation"],
-                strength=r["strength"],
-                formed_at=r["formed_at"],
-                formed_by=r["formed_by"],
-            )
-            for r in rows
-        ]
 
     def update_connection(self, source_id: str, connection) -> None:
         """Update an existing connection's relation, strength, or formed_by."""

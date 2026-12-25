@@ -154,6 +154,13 @@ this and the code disagree, the code is right: fix this section.
   to the first session that isn't (`_held_back`). A change to how a text
   becomes its vector raises `PROTOCOL`.
   `MNEMOS_SHARED_MODEL=off` has each process load its own, as the suite does.
+- **What a question asks of every memory is kept between questions**
+  (`EngramStore.live_memories`, `mnemos/store/live.py`): each live memory's state,
+  its lesson, and a hash of its words. Any write, by any process, has the rows read
+  again, and only what changed is worked out again. Recall and the cue take it once
+  for each question. A new per-memory fact they need goes there, worked out from the
+  row's own words, so nothing has to remember to clear it. Vectors are never kept: every
+  open session would hold its own.
 - **Promotion is rare.** Upkeep makes a memory of a note the agent revised and
   recalled in more than one session (`_promote_candidates` in
   `mnemos/simple_runtime.py`). Since 65d5364, a capture's note has its memory

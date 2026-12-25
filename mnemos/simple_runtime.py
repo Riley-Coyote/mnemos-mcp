@@ -797,7 +797,7 @@ def cue_memories(
             vector = None
         meaning = vector is not None
     try:
-        standing = {row["id"] for row in store.standing_engrams(**scope)}
+        standing = store.live_memories(**scope).standing
     except sqlite3.Error:
         standing = set()
     excluded = set(exclude) | standing

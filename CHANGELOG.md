@@ -26,6 +26,13 @@
   every session loading its own. Where it can't be shared (on Windows, or with
   `MNEMOS_SHARED_MODEL=off`), each session loads its own, as before; `mnemos doctor` says which it
   is. Sessions already open keep their own until they restart.
+- **The memories meant to come with a message come in time.** Finding them took longer the more
+  there was to remember: 334 ms at the middle on a memory of 3,610, and over a second for a long
+  message. With the optional judge still to ask, the hook often ran out of time, and 189 of a week's
+  293 messages there got nothing. It now takes about 90 ms, and about 160 for a long one: what only a
+  write can change is kept between messages, 5 MB a session, and read again the moment anything is
+  written, by any process. What comes back is the same, in the same order. A message of many pages
+  can still run out of time with the judge on.
 - **A quiet hour that ran out of time doesn't count as having looked.** One that was stopped with no
   journal entry and no note still moved the mark, so whatever it was woken to look back on was
   skipped for good. The next one now looks over the same days. Each of a dream's questions is asked

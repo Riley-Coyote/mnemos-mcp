@@ -62,7 +62,7 @@ import threading
 import time
 import urllib.request
 import urllib.error
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -139,8 +139,6 @@ PASSAGE_LIMIT = 160
 # the lab's prompts (two of them, in one task, traded for two others that
 # did too).
 LENGTH_PENALTY = 0.02
-# Ids asked about in one statement, well under SQLite's variable limit.
-_ID_CHUNK = 400
 
 # The write path (a capture, a correction, a handoff) never waits long on
 # indexing. Each pass it makes may spend about this many seconds on embedding
@@ -1211,6 +1209,27 @@ def _similarities(
     return scored
 
 
+class StoredPassages:
+    """What a search read of its candidates' passages, besides their vectors:
+    how many each has of each text it was cut from (``texts``: ``(item, text
+    hash)`` to the number), and the lesson its lesson passage was cut from
+    (``lessons``: item to hash)."""
+
+    def __init__(self) -> None:
+        self.texts: dict[tuple[str, str], int] = {}
+        self.lessons: dict[str, str] = {}
+
+    def take(self, rows: Iterable[Sequence[Any]]) -> None:
+        """Take down ``(item, vector, dims, part, text hash)`` rows."""
+        texts = self.texts
+        for item_id, _, _, part, digest in rows:
+            if part < LESSON_PART:
+                key = (item_id, digest)
+                texts[key] = texts.get(key, 0) + 1
+            elif part == LESSON_PART:
+                self.lessons[item_id] = digest
+
+
 # --- Main index class ---
 
 class EmbeddingIndex:
@@ -1731,6 +1750,7 @@ class EmbeddingIndex:
         length_penalty: float | None = None,
         query_vector: Sequence[float] | None = None,
         unusable: dict[str, set[str]] | None = None,
+        stored: StoredPassages | None = None,
         passages_only: bool = False,
         timeout: float | None = None,
     ) -> list[tuple[str, float]]:
@@ -1762,6 +1782,8 @@ class EmbeddingIndex:
         non-finite length): ``"text"`` holds the items with such a text
         passage, ``"lesson"`` those whose lesson passage was one. The coverage
         checks read these verdicts, so they judge a vector as the scorer did.
+        ``stored`` takes down what the search read of each candidate's
+        passages, so those checks needn't read them all again.
 
         With ``passages_only``, a candidate counts by its passages alone: one
         with none is not scored by its whole-text vector, and the
@@ -1788,8 +1810,10 @@ class EmbeddingIndex:
             f"WHERE {_USABLE_PASSAGES} AND item_id IN ({{}})",
             (model, PASSAGE_SCHEME), wanted,
         ) if self._marks_scheme(conn) else []
+        if stored is not None:
+            stored.take(cut)
         now = {item_id: text_hash(text) for item_id, text in (texts or {}).items()}
-        rows = [row for row in cut if row[0] not in now or now[row[0]] == row[4]]
+        rows = [row for row in cut if row[0] not in now or now[row[0]] == row[4]] if now else list(cut)
         passages = len(rows)  # then whole-text vectors, for items with no passage
         without = wanted - {row[0] for row in cut}
         if without and not passages_only:
@@ -1801,8 +1825,11 @@ class EmbeddingIndex:
         best: dict[str, float] = {}
         scored: dict[str, int] = {}
         for item_id, similarity in _similarities(query_values, rows, dropped):
-            scored[item_id] = scored.get(item_id, 0) + 1
-            if similarity > best.get(item_id, -2.0):
+            if item_id not in best:
+                best[item_id], scored[item_id] = similarity, 1
+                continue
+            scored[item_id] += 1
+            if similarity > best[item_id]:
                 best[item_id] = similarity
         if unusable is not None:
             for i in dropped or ():
@@ -1820,12 +1847,13 @@ class EmbeddingIndex:
         return [(item_id, round(best[item_id], 4)) for item_id in ranked[:k]]
 
     def searchable(
-        self, ids: Collection[str], *, texts: Mapping[str, str],
-        unusable: Mapping[str, Collection[str]],
+        self, now: Mapping[str, str], *, text_of: Callable[[str], str],
+        unusable: Mapping[str, Collection[str]], stored: StoredPassages,
     ) -> set[str]:
-        """Which of ``ids`` meaning can find in full now: items whose passages
-        from this model, cut by this scheme or a newer one, were cut from the
-        words ``texts`` gives for them now (the same hash), read all of them,
+        """Which items meaning can find in full now, of those ``now`` gives the
+        hash of the words of (``text_hash``): items whose passages from this
+        model, cut by this scheme or a newer one (``stored``, what the search
+        read), were cut from those words (the same hash), read all of them,
         and could all be used. An item with more passages than
         ``PASSAGE_LIMIT`` has a tail no vector reads (``passages_cut_short``);
         one with a passage the scorer couldn't use (``unusable["text"]``,
@@ -1837,25 +1865,16 @@ class EmbeddingIndex:
         full-text index changed; its vectors wait for the next pass), or a
         store indexed by another model has nothing to find it by, or only its
         old words. A whole-text vector from capture holds no hash, so it
-        can't show it was made from the words there now, and doesn't count;
-        nor does an item ``texts`` gives no words for. Reads only; embeds
-        nothing."""
-        if not self._available or not self._embedder or not ids:
+        can't show it was made from the words there now, and doesn't count.
+        ``text_of`` gives an item's words, asked only of the few with as many
+        passages as one may have. Embeds nothing."""
+        if not self._available or not self._embedder:
             return set()
-        conn = self._existing_conn()
-        if conn is None or not self._marks_scheme(conn):
-            return set()
-        now = {item_id: text_hash(texts[item_id]) for item_id in set(ids) if item_id in texts}
         found: set[str] = set()
-        for item_id, digest, count in self._rows_for(
-            conn, "SELECT item_id, text_hash, COUNT(*) FROM passage_vectors "
-            f"WHERE {_USABLE_PASSAGES} AND part < ? AND item_id IN ({{}}) "
-            "GROUP BY item_id, text_hash",
-            (self._embedder.model_name, PASSAGE_SCHEME, LESSON_PART), set(now),
-        ):
-            if digest != now[item_id]:
+        for (item_id, digest), count in stored.texts.items():
+            if digest != now.get(item_id):
                 continue  # cut from other words: a correction since, say
-            if count >= PASSAGE_LIMIT and passages_cut_short(texts[item_id]):
+            if count >= PASSAGE_LIMIT and passages_cut_short(text_of(item_id)):
                 continue  # its tail has no vector
             if item_id in unusable.get("text", ()):
                 continue  # a passage no search could use counts as missing
@@ -1864,20 +1883,20 @@ class EmbeddingIndex:
 
     def lessons_searchable(
         self, lessons: Mapping[str, str], *, unusable: Mapping[str, Collection[str]],
+        stored: StoredPassages,
     ) -> set[str]:
         """Which of ``lessons`` (memory id to the lesson's words now) meaning
         can find by the lesson itself: a lesson passage (``LESSON_PART``) from
-        this model, cut by this scheme or a newer one, from these words, that
-        the scorer could use (not in ``unusable["lesson"]``). A memory's other
+        this model, cut by this scheme or a newer one (``stored``, what the
+        search read), from these words, that the scorer could use (not in ``unusable["lesson"]``). A memory's other
         passages say nothing about its lesson's: written after the capture,
-        the lesson waits for its own. Reads only."""
-        if not self._available or not self._embedder or not lessons:
+        the lesson waits for its own."""
+        if not self._available or not self._embedder:
             return set()
-        stored = self.lesson_hashes(lessons)
         dropped = unusable.get("lesson", ())
         return {
-            item_id for item_id, lesson in lessons.items()
-            if stored.get(item_id) is not None and stored[item_id] == _lesson_hash(lesson)
+            item_id for item_id, digest in stored.lessons.items()
+            if item_id in lessons and digest == _lesson_hash(lessons[item_id])
             and item_id not in dropped
         }
 
@@ -1885,21 +1904,18 @@ class EmbeddingIndex:
     def _rows_for(
         conn: sqlite3.Connection, sql: str, params: tuple[Any, ...], ids: Collection[str],
     ) -> list[tuple[Any, ...]]:
-        """``sql``'s rows for ``ids`` (its ``params`` first), asked in chunks;
-        none when the table was never created here."""
-        rows: list[tuple[Any, ...]] = []
-        ordered = sorted(ids)
-        for start in range(0, len(ordered), _ID_CHUNK):
-            chunk = ordered[start:start + _ID_CHUNK]
-            try:
-                rows.extend(
-                    tuple(row) for row in conn.execute(
-                        sql.format(", ".join("?" for _ in chunk)), (*params, *chunk),
-                    ).fetchall()
-                )
-            except sqlite3.OperationalError:
-                return rows
-        return rows
+        """``sql``'s rows for ``ids`` (its ``params`` first), its ``{}`` standing
+        for them; none when the table was never created here. One statement
+        and plain tuples: recall reads every live memory's vectors this way on
+        every question, some 20,000 rows on a store of 3,600 memories."""
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        try:
+            return cursor.execute(
+                sql.format("SELECT value FROM json_each(?)"), (*params, json.dumps(sorted(ids))),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
 
     def passage_hashes(self, item_ids: Iterable[str]) -> dict[str, str]:
         """For each of ``item_ids`` with passages from this model, cut by this
