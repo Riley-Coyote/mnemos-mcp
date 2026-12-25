@@ -10,6 +10,8 @@ Ported from Anima's beliefs.py and enhanced with:
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -24,6 +26,16 @@ def _gen_ulid() -> str:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# What a revision's reason begins with when the agent found the belief still true.
+HELD_AGAIN = "reaffirmed by the agent: "
+
+# In the first revision of a belief one version of a model formed on reading
+# another's (``Belief.answered``): the belief it answers, and whether it holds
+# the same thing (``from``) or sees it differently (``unlike``).
+_ANSWERS = re.compile(r"\[(from|unlike):(belief_[A-Za-z0-9]+)\]")
+_TAKEN_UP, _DIFFERS, _REWRITTEN = "taken up", "seen differently", "rewritten"
 
 
 @dataclass
@@ -111,6 +123,56 @@ class Belief:
         self.confidence = revision.new_confidence
         self.last_revised = _now_iso()
 
+    def answered(
+        self, words: str, *, author_model: str, author_session: str = "", whose: str = "",
+        differs: bool = False,
+    ) -> Belief:
+        """What another version of the model makes of this belief: a new one, in
+        that version's own ``words``, holding the same thing or, when it
+        ``differs``, what it sees instead. It starts at 0.4 as any belief formed
+        does, and this one is left exactly as it is. The new one rests on the
+        same memories, from the next one round: the first is the memory a "still
+        true?" question is asked about, and only one waits on a memory at a time."""
+        rests_on = list(self.supporting_engram_ids)
+        mine = Belief(
+            agent_id=self.agent_id, content=words, confidence=0.4, domain=self.domain,
+            supporting_engram_ids=rests_on[1:] + rests_on[:1],
+            source="agent", author_model=author_model, author_session=author_session,
+        )
+        whose = whose or "another version"
+        mine._answers(self.id, differs,
+                      f"{_DIFFERS if differs else _TAKEN_UP} from {whose}'s belief, in its own words")
+        return mine
+
+    def replaces(self, earlier: Belief) -> None:
+        """Go on answering what ``earlier``, which this one is written in place
+        of, answered (``answered``); nothing when it answered none."""
+        target, differs = earlier.answers
+        if target:
+            self._answers(target, differs, f"{_REWRITTEN} by the agent")
+
+    def _answers(self, target: str, differs: bool, reason: str) -> None:
+        self.revision_history.append(BeliefRevision(
+            old_confidence=0.0, new_confidence=self.confidence,
+            reason=f"{reason} [{'unlike' if differs else 'from'}:{target}]",
+        ))
+
+    @property
+    def answers(self) -> tuple[str, bool]:
+        """The id of another version's belief this one was formed on reading,
+        and whether it sees that differently; ``("", False)`` for any other."""
+        return answered_in(revision.reason for revision in self.revision_history)
+
+    @property
+    def last_held(self) -> tuple[str, str]:
+        """When the agent last found this belief still true, and its words for
+        it; ``("", "")`` when it hasn't been asked again yet."""
+        for revision in reversed(self.revision_history):
+            reason = str(revision.reason or "")
+            if reason.startswith(HELD_AGAIN):
+                return revision.timestamp, reason[len(HELD_AGAIN):].strip()
+        return "", ""
+
     def challenge(self) -> None:
         """Mark as challenged (resets stagnation timer)."""
         self.last_challenged = _now_iso()
@@ -165,3 +227,48 @@ class Belief:
             author_model=d.get("author_model", "") or "",
             author_session=d.get("author_session", "") or "",
         )
+
+
+def answered_in(reasons: Iterable[str]) -> tuple[str, bool]:
+    """What a belief answers (``Belief.answers``), from its revisions' reasons.
+    Only the revision that began it says so (``began``): the agent's own words
+    in a later one never do, whatever they quote."""
+    for reason in reasons:
+        reason = str(reason or "")
+        if began(reason):
+            how, target = _ANSWERS.search(reason).groups()
+            return target, how == "unlike"
+    return "", False
+
+
+def began(reason: str) -> str:
+    """How a belief that answers another version's began, when this is the
+    revision that says so: ``taken up``, ``seen differently`` or ``rewritten``.
+    ``""`` for every other revision, which is a change of mind."""
+    reason = str(reason or "")
+    if not _ANSWERS.search(reason):
+        return ""
+    return next((how for how in (_TAKEN_UP, _DIFFERS, _REWRITTEN) if reason.startswith(how)), "")
+
+
+def side_by_side(
+    answers: Mapping[str, tuple[str, bool]], replaced_by: Callable[[str], str],
+) -> dict[str, list[tuple[str, bool]]]:
+    """Which beliefs stand beside each other, where versions of a model answer
+    each other's: for a belief's id, those that answer it and the one it
+    answers, each with whether the two see it differently.
+
+    ``answers`` has every belief held now, with what it answers
+    (``Belief.answers``). One answered and since rewritten is found as it is now
+    (``replaced_by`` gives what took a belief's place, or ``""``); one retired
+    has nothing beside it any more."""
+    pairs: dict[str, list[tuple[str, bool]]] = {}
+    for belief_id, (target, differs) in answers.items():
+        passed: set[str] = set()
+        while target and target not in answers and target not in passed:
+            passed.add(target)
+            target = replaced_by(target)
+        if target in answers:
+            pairs.setdefault(target, []).append((belief_id, differs))
+            pairs.setdefault(belief_id, []).append((target, differs))
+    return pairs

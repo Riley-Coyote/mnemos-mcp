@@ -28,40 +28,58 @@ from typing import Any
 
 from .authorship import (
     addressed_to,
+    anothers_lesson,
+    called,
     clean_model_id,
-    declared_names,
+    detect_harness_model,
     display_name,
+    each_version,
     harness_session,
     in_claude_code,
+    is_no_ones,
     line_name,
+    memory_names,
     model_line,
+    model_version,
     note_signature,
-    resolve_author_model,
+    reads_as_a_model,
     same_mind,
+    same_self,
+    says_no_version,
     session_introduction,
     session_introduction_key,
     session_introduction_record,
     signature,
+    signs_here,
+    version_names,
+    version_names_key,
 )
 from .code_version import MAINTENANCE_CODE_VERSION, OLDER_CODE_FIX, OLDER_CODE_MESSAGE
 from .config.loader import load_config
 from .consolidation.daemon import ConsolidationDaemon
 from .consolidation.lived import LivedClock
+from .core.belief import HELD_AGAIN
 from .core.types import SourceType
 from .dream_journal import DREAM_JOURNAL_TAG, fetch_active_dream_entry
 from .encoding.encoder import Encoder
 from .identity_svg import build_timeline, render_identity_svg, short_label
 from .interface.context_packet import (
     COLLEAGUE_LINE,
+    KIN,
     PACKET_MAX_CHARS,
     PACKET_QUESTIONS,
+    RESIDENT_LATELY,
     STANDING_LABEL,
+    Settled,
+    WentBy,
+    beliefs_beside,
     build_context_packet,
     carried_count,
     fit_section,
     format_questions,
     handoff_room,
     room_after,
+    settle_name,
     shown_ids,
     shown_memories,
     standing_words,
@@ -74,7 +92,7 @@ from .place import place_of
 from .retrieval.reactive import MATCHED_WORDS, ReactiveRetriever, RetrievalResult
 # Re-exported: MnemosScope and resolve_scope moved to simple_scope but
 # remain importable from here for existing consumers.
-from .simple_scope import MnemosScope, named_in_the_environment, resolve_scope  # noqa: F401
+from .simple_scope import MnemosScope, command_for, named_in_the_environment, resolve_scope  # noqa: F401
 from .store.embedding_index import WRITE_EMBED_SECONDS, EmbeddingIndex, passages
 from .core.engram import Engram
 from .core.placeholders import TEMPLATED_IMPACTS, is_templated
@@ -755,7 +773,8 @@ def cue_memories(
     Reads only: nothing is reinforced, woken or counted as used.
     Each result holds ``id``, ``text`` (cut at a sentence under
     ``CUE_LINE_CHARS``), ``date``, ``key`` (``text_key`` of the whole line),
-    ``lesson``, ``similarity``, ``shared`` and ``rank`` (in the ranking).
+    ``lesson``, ``similarity``, ``shared``, ``rank`` (in the ranking) and
+    ``model``, who signed it: the hook says so when it wasn't the reader.
     """
     from . import cue
     from .core.placeholders import written_lesson
@@ -778,7 +797,7 @@ def cue_memories(
             vector = None
         meaning = vector is not None
     try:
-        standing = {row["id"] for row in store.standing_engrams(**scope)}
+        standing = store.live_memories(**scope).standing
     except sqlite3.Error:
         standing = set()
     excluded = set(exclude) | standing
@@ -836,6 +855,7 @@ def cue_memories(
             "id": engram.id, "text": line, "date": date, "key": key, "lesson": lesson,
             "similarity": None if sim is None else round(float(sim), 4),
             "shared": shared, "rank": rank, "drawn": drawn,
+            "model": clean_model_id(getattr(engram, "author_model", "")),
         }
         if key in chosen:
             # The same words twice: a lesson, and the memory it was drawn from,
@@ -1071,7 +1091,8 @@ def _claude_code_hours_walk(agent_id: str, db_path, *, before: bool) -> list[str
             "The quiet hours, one at a time. In your own voice: if you'd like the time, say so "
             "honestly (it would be your own), say plainly what each gives you both and what it costs, "
         "and make clear it's entirely their call."
-            + ("" if any(hour["on"] for hour in now.values()) else " They're all off now.")
+            + ("" if any(hour["on"] for hour in now.values()) or state.quiet_hours_on(agent_id)
+               else " They're all off now.")
         ]
         for kind in state.HOUR_KINDS:
             name = _HOUR_NAMES[kind]
@@ -1462,6 +1483,19 @@ _RETIRED_FIX = "If a memory is wrong, correct it with mnemos_correct."
 # answers only these: a whitelist, so a kind newer code adds is left open,
 # never spent.
 _ANSWERED_BY_WORDS = frozenset({"impact", "lesson"})
+
+# What one version of a model can make of what another believes, where each
+# holds its own beliefs, and the fewest words that can say a belief.
+_DIFFER = (
+    "If you see it differently, give verdict differ with what you see instead, "
+    "and each of you wakes to the other's."
+)
+_TAKE_UP = (
+    "If it's true for you too, give verdict hold with the belief in your own words, "
+    f"and it becomes one of yours. {_DIFFER}"
+)
+_NOT_HELD = f"You don't hold it, and won't unless you say it in your own words. {_DIFFER}"
+_BELIEF_WORDS = 4
 
 # What each verdict does, told back to the agent when a question needs one.
 _VERDICT_HELP = {
@@ -3999,10 +4033,13 @@ class MnemosRuntime:
         kept (meta ideas_returning) for the waking note's "what i keep coming
         back to"; the best one not yet asked becomes a question that quotes the
         agent's own words, when no other such question is open.
+
+        Where each version holds its own beliefs, each is looked at alone: an
+        idea is one version's own words returning, never two versions agreeing.
         """
         self._ensure_init()
         assert self._store is not None
-        from .interface.context_packet import cut_at_sentence, resident_model
+        from .interface.context_packet import resident_model
 
         now = datetime.now(timezone.utc)
         noticed = _moment(self._get_meta("ideas_noticed_at", ""))
@@ -4020,11 +4057,7 @@ class MnemosRuntime:
             self._set_meta("ideas_noticed_at", now.isoformat())
             return 0
         names = self._names()
-        try:
-            import numpy as np
-        except ImportError:
-            np = None
-        candidates = [dict(row) for row in conn.execute(
+        lines = [dict(row) for row in conn.execute(
             "SELECT id, impact, tags, author_model, author_session, created_at "
             "FROM engrams WHERE owner_agent_id = ? AND person_id = ? AND project_scope = ? "
             "AND state = 'active' AND author_kind = 'agent' AND impact_source = 'agent' "
@@ -4033,28 +4066,45 @@ class MnemosRuntime:
             (*scope_values, (now - timedelta(days=_IDEA_WINDOW_DAYS)).isoformat()),
         ).fetchall() if same_mind(row["author_model"], resident, names)
             and not {"lesson", "distilled"}.intersection(json.loads(row["tags"]))]
+        selves: dict[str, list[dict[str, Any]]] = {}
+        for row in lines:
+            whose = model_version(row["author_model"], names) if each_version(names) else ""
+            selves.setdefault(whose, []).append(row)
+        returning = [found for found in map(self._returning_ideas, selves.values()) if found is not None]
+        if returning:
+            self._set_meta("ideas_returning", json.dumps([idea for ideas, _ in returning for idea in ideas]))
+        enqueued = 0
+        for _, asks in returning:
+            enqueued += self._ask_about_idea(asks, now, scope, for_model=model_line(resident, names), names=names)
+        self._set_meta("ideas_noticed_at", now.isoformat())
+        return enqueued
+
+    def _returning_ideas(
+        self, candidates: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[tuple[int, list[dict[str, Any]]]]] | None:
+        """The ideas one mind's impact lines keep returning to, best first: those
+        kept for the waking note, and every one found, as the days it returned on
+        and its lines, oldest first. None when there are too few lines to tell,
+        or no way to compare what they mean."""
+        from .interface.context_packet import cut_at_sentence
+
+        try:
+            import numpy as np
+        except ImportError:
+            np = None
         if np is None:
             candidates = candidates[:_IDEA_PURE_PYTHON_CAP]
         if len(candidates) < _IDEA_MIN_CANDIDATES or self._embedding_index is None:
-            self._set_meta("ideas_noticed_at", now.isoformat())
-            return 0
+            return None
         vectors = self._embedding_index.impact_vectors({row["id"]: row["impact"] for row in candidates})
         if len(vectors) < _IDEA_MIN_CANDIDATES:
-            self._set_meta("ideas_noticed_at", now.isoformat())
-            return 0
+            return None
         candidates = [row for row in candidates if row["id"] in vectors]
         values = [vectors[row["id"]] for row in candidates]
         count = len(values)
         similarities, similar, cohesive = _idea_similarities(values)
         similar = max(similar, _IDEA_FLOOR)
         cohesive = max(cohesive, _IDEA_FLOOR)
-        asked = set()
-        for row in conn.execute(
-            "SELECT prompt FROM reflection_queue WHERE agent_id = ? AND person_id = ? "
-            "AND project_scope = ? AND kind = 'belief'", scope_values,
-        ).fetchall():
-            for marker in _EVIDENCE_MARKER.finditer(row["prompt"]):
-                asked.update(marker.group(1).split(","))
         groups = []
         for i, seed in enumerate(candidates):
             members = [j for j in range(count) if j == i or similarities[i][j] >= similar]
@@ -4087,17 +4137,40 @@ class MnemosRuntime:
                 "days": group_days,
                 "quote": cut_at_sentence(rows[-1]["impact"], 120)[0],
             })
-        self._set_meta("ideas_returning", json.dumps(found))
-        # Only the question is chosen among the ideas not asked about yet.
-        groups = [
-            group for group in groups
-            if sum(candidates[j]["id"] in asked for j in group[4]) <= len(group[4]) / 2
+        return found, [
+            (days, sorted((candidates[j] for j in members), key=lambda row: row["created_at"]))
+            for days, _, _, _, members in groups
         ]
-        if not groups:
-            self._set_meta("ideas_noticed_at", now.isoformat())
+
+    def _ask_about_idea(
+        self, ideas: list[tuple[int, list[dict[str, Any]]]], now: datetime, scope: dict[str, str],
+        *, for_model: str, names: dict[str, str],
+    ) -> int:
+        """Ask the mind whose ideas these are about the best one it hasn't been
+        asked about, unless a question like it is still open for it: how many
+        were asked."""
+        assert self._store is not None
+        from .interface.context_packet import cut_at_sentence
+
+        scope_values = tuple(scope.values())
+        conn = self._store._get_conn()
+        asked = set()
+        for row in conn.execute(
+            "SELECT kind, target_id, prompt FROM reflection_queue WHERE agent_id = ? AND person_id = ? "
+            "AND project_scope = ? AND kind = 'belief'", scope_values,
+        ).fetchall():
+            if self._asks_two_versions(row, names):
+                continue
+            for marker in _EVIDENCE_MARKER.finditer(row["prompt"]):
+                asked.update(marker.group(1).split(","))
+        # Only the question is chosen among the ideas not asked about yet.
+        ideas = [
+            idea for idea in ideas
+            if sum(row["id"] in asked for row in idea[1]) <= len(idea[1]) / 2
+        ]
+        if not ideas:
             return 0
-        days, _, _, _, members = groups[0]
-        oldest_first = sorted((candidates[j] for j in members), key=lambda row: row["created_at"])
+        days, oldest_first = ideas[0]
         quotes = []
         for row in (oldest_first[0], oldest_first[len(oldest_first) // 2], oldest_first[-1]):
             moment = _moment(row["created_at"]).astimezone(timezone.utc)
@@ -4116,29 +4189,58 @@ class MnemosRuntime:
             "SELECT target_id FROM reflection_queue WHERE agent_id = ? AND person_id = ? "
             "AND project_scope = ? AND answered_at IS NULL", scope_values,
         ).fetchall()}
-        if conn.execute(
-            "SELECT 1 FROM reflection_queue q JOIN engrams e ON e.id = q.target_id "
+        still_open = conn.execute(
+            "SELECT e.author_model, q.kind, q.target_id, q.prompt "
+            "FROM reflection_queue q JOIN engrams e ON e.id = q.target_id "
             "WHERE q.agent_id = ? AND q.person_id = ? AND q.project_scope = ? "
             "AND q.kind = 'belief' AND q.answered_at IS NULL "
             "AND (q.expires_at IS NULL OR q.expires_at > ?) AND instr(q.prompt, '[evidence:') > 0 "
             "AND e.state != 'archived' AND q.surfaced_count < ?",
             (*scope_values, now.isoformat(), self._store.MAX_SURFACINGS),
-        ).fetchone():
-            # Looked once today: the groups are saved, and the question waits.
-            self._set_meta("ideas_noticed_at", now.isoformat())
+        ).fetchall()
+        # Looked once today: the groups are saved, and the question waits.
+        if any(not each_version(names) or (
+                   same_self(row["author_model"], oldest_first[0]["author_model"], names)
+                   and not self._asks_two_versions(row, names)) for row in still_open):
             return 0
-        enqueued = 0
         for row in reversed(oldest_first):
             if row["id"] in waiting:
                 continue
             if self._store.enqueue_reflection(
                 "belief", row["id"], prompt, **scope,
-                expires_in_days=_IDEA_EXPIRES_DAYS, for_model=model_line(resident, names),
+                expires_in_days=_IDEA_EXPIRES_DAYS, for_model=for_model,
             ) is not None:
-                enqueued = 1
-                break
-        self._set_meta("ideas_noticed_at", now.isoformat())
-        return enqueued
+                return 1
+        return 0
+
+    def _asks_two_versions(self, ask: Mapping[str, Any], names: Mapping[str, str]) -> bool:
+        """Whether a question quotes the words of more than one version, where
+        each holds its own beliefs: asked while the memory was one mind's, it
+        reaches none of them now (``pending_reflections``)."""
+        if not each_version(names):
+            return False
+        assert self._store is not None
+        return len({model_version(model, names) for model in self._store.asked_of(ask)}) > 1
+
+    def _written_lately(self, names: Mapping[str, str], *, anywhere: bool = False) -> set[str]:
+        """The versions that have signed anything lately (``RESIDENT_LATELY``), a
+        note, a journal entry or any call that writes (``memory_trace``: a belief
+        kept, a question answered), in this scope or ``anywhere`` this agent has
+        one: the ones there is any use in asking."""
+        assert self._store is not None
+        since = (datetime.now(timezone.utc) - RESIDENT_LATELY).isoformat()
+        scope = self._scope_args()
+        if anywhere:
+            scope = {"agent_id": scope["agent_id"]}
+        here = " AND ".join(f"{column} = ?" for column in scope)
+        found = self._store._get_conn().execute(
+            f"SELECT author_model FROM hypomnema_entries WHERE {here} AND created_at >= ? "
+            f"UNION SELECT model_id FROM journal_entries WHERE {here} AND created_at >= ? "
+            f"UNION SELECT author_model FROM memory_trace WHERE {here} AND at >= ?",
+            (*scope.values(), since) * 3,
+        ).fetchall()
+        return {model_version(signed, names) for (signed,) in found
+                if signed and not says_no_version(signed, names)}
 
     def _enqueue_belief_reaffirmation(self, already: set[str]) -> int:
         """Put one belief the agent holds to it again: still true?
@@ -4150,6 +4252,11 @@ class MnemosRuntime:
         left unanswered is put again the same way once it has expired, if
         nothing else waits on its memory. ``already`` holds the memories that
         other questions wait on.
+
+        Where each version of a model holds its own beliefs, only those of the
+        versions that have been here lately are asked about: one that is gone
+        can't answer, and its question would keep the place of another's, whose
+        belief may rest on the same memory.
         """
         assert self._store is not None
         conn = self._store._get_conn()
@@ -4164,10 +4271,14 @@ class MnemosRuntime:
             moment = _moment(timestamp)
             return moment is not None and clock.days_since(moment, now) < _REAFFIRM_AFTER_DAYS
 
+        names = self._names()
+        here = self._written_lately(names) if each_version(names) else None
         beliefs = [
             b for b in self._store.get_beliefs(self.scope.agent_id, active_only=True)
             if b.source == "agent" and b.supporting_engram_ids
+            and (here is None or b.author_model and model_version(b.author_model, names) in here)
         ]
+        asking = {b.id for b in beliefs}
         beliefs.sort(key=lambda b: b.last_challenged)  # least recently held to first
         for belief in beliefs:
             if within_month(belief.last_challenged):
@@ -4202,7 +4313,9 @@ class MnemosRuntime:
                 expires = _moment(waiting["expires_at"])
                 if expires is None or expires > now:
                     continue
-                if f"[belief:{belief.id}]" not in (waiting["prompt"] or ""):
+                about = _BELIEF_MARKER.search(waiting["prompt"] or "")
+                about_id = about.group(1) if about else ""
+                if about_id != belief.id and (here is None or about_id in asking):
                     continue
                 others = conn.execute(
                     "SELECT COUNT(*) FROM reflection_queue WHERE agent_id = ? "
@@ -4336,16 +4449,38 @@ class MnemosRuntime:
         if kind == "reaffirm":
             marker = _BELIEF_MARKER.search(ask.get("prompt") or "")
             belief = self._store.get_belief(marker.group(1)) if marker else None
-            if belief is not None and belief.author_model and not author:
+            anyones = belief is None or not belief.author_model and not self._no_ones("")
+            if not anyones and not author:
+                return self._not_signed(belief, "answer")
+            if not anyones and not same_self(author, belief.author_model, names):
+                kin = not belief.author_model or same_mind(author, belief.author_model, names)
+                if kin and direct and decided in ("hold", "differ"):
+                    return self._answer_belief(belief, answer, author=author, differs=decided == "differ")
+                hint = ""
+                if kin:
+                    hint = f" {_TAKE_UP}" if decided == "hold" or not decided else f" {_NOT_HELD}"
+                return f"{self._not_yours(belief, 'keep or retire')} Nothing was changed.{hint}"
+        elif each_version(names):
+            # What a memory changed or taught, and what someone's words come to,
+            # is the writer's to say: another version's answer would put its
+            # words in the writer's mouth.
+            if kind == "belief" and decided == "hold" and not author:
                 return (
-                    f"Nothing was changed: this belief is {display_name(belief.author_model)}'s, and your "
-                    "answer isn't signed. Pass signed_as with your exact model id."
+                    "Nothing was changed: a belief here is its holder's own, and your answer isn't signed. "
+                    "Pass signed_as with your exact model id."
                 )
-            if (belief is not None and belief.author_model and author
-                    and not same_mind(author, belief.author_model, names)):
+            writer = next((model for model in sorted(self._store.asked_of(ask))
+                           if not same_self(model, author, names)), "")
+            if writer and self._no_ones(writer):
                 return (
-                    f"This belief is {display_name(belief.author_model)}'s to keep or retire, "
-                    "not yours. Nothing was changed."
+                    f"Nothing was changed: this question is about words signed only {called(writer, names)}, so it's "
+                    "no one version's to answer. What they taught you, capture as yours."
+                )
+            if writer:
+                return (
+                    f"Nothing was changed: this question is about {called(writer, names)}'s own words, "
+                    + ("so it's theirs to answer, not yours." if author else
+                       "and your answer isn't signed. Pass signed_as with your exact model id.")
                 )
         if direct and decided in ("", "not_now"):
             return "Nothing recorded: to keep or retire a belief directly, give verdict hold or retire."
@@ -4650,6 +4785,46 @@ class MnemosRuntime:
             "It will shape what you notice and can be revised as you learn."
         )
 
+    def _answer_belief(self, belief: Any, answer: str, *, author: str, differs: bool) -> str:
+        """Hold, as one version of the model, what another version came to
+        believe, or what this one sees instead (``differs``): a new belief, in
+        this one's words (``Belief.answered``). The other's stays exactly as it
+        is, its own to keep or retire, and each version wakes to the other's."""
+        assert self._store is not None
+        if self._older_than_store() is not None:
+            return "Nothing was changed: this code is older than the memory, so it doesn't keep or retire beliefs."
+        names = self._names()
+        whose = called(belief.author_model, names)
+        held = self._store.get_beliefs(self.scope.agent_id, active_only=True)
+        mine = next((other for other in beliefs_beside(self._store, held, [belief], names).get(belief.id, ())
+                     if same_self(other["model"], author, names)), None)
+        if mine is not None:
+            return (
+                f'Nothing was changed: you\'ve said what you make of this one already: "{mine["content"]}". '
+                f"To keep, retire or rewrite that, name yours: {mine['id']}."
+            )
+        words = " ".join(answer.split())
+        # "still true" keeps a belief of one's own; here it would become one.
+        if len(words.split()) < _BELIEF_WORDS or words.casefold() == " ".join(belief.content.split()).casefold():
+            theirs = f"{whose}'s" if whose else "this"
+            return (
+                "Nothing was changed: say what you see instead, whole, in your own words." if differs else
+                f"Nothing was changed: that would hold {theirs} belief without saying it. "
+                "If it's true for you, say the belief itself, whole, in your own words."
+            )
+        made = belief.answered(
+            answer, author_model=author, author_session=harness_session(), whose=whose, differs=differs)
+        self._store.save_belief(made)
+        self._traced_write(made.id)
+        return (
+            "It's yours now, in your words.\n"
+            f"  {answer}\n"
+            f"Belief ID: {made.id}. It starts at 40%, as a belief formed from your words does. "
+            + ("The other stays as it was, no one version's, and you'll wake to it beside your own."
+               if self._no_ones(belief.author_model) else
+               f"{whose}'s stays as it was, and stays theirs. You'll each wake to the other's beside your own.")
+        )
+
     def _apply_reaffirmation(self, item: dict[str, Any], answer: str, verdict: str, *, author: str = "") -> str:
         """Keep, retire, or leave as it is a belief the agent was asked about again.
 
@@ -4672,7 +4847,7 @@ class MnemosRuntime:
 
         before = belief.confidence
         if verdict == "hold":
-            belief.revise(min(0.99, round(before + 0.05, 4)), f"reaffirmed by the agent: {answer}")
+            belief.revise(min(0.99, round(before + 0.05, 4)), f"{HELD_AGAIN}{answer}")
             belief.challenge()
             if not belief.author_model and author:
                 belief.author_model = author
@@ -4979,7 +5154,71 @@ class MnemosRuntime:
         """
 
         model, name = self.session_identity()
-        return resolve_author_model(clean_model_id(name) or model, signed_as=signed_as)
+        return signs_here(self._names(), model, name, signed_as=signed_as, models=self._signers)
+
+    def _signers(self) -> set[str]:
+        """Everyone who has signed something in this agent's memory."""
+
+        return self._store.signers(self.scope.agent_id) if self._store is not None else set()
+
+    def _no_ones(self, model: str) -> bool:
+        """Whether a belief signed so is no one version's here (``is_no_ones``)."""
+
+        return is_no_ones(model, self._names(), self._signers)
+
+    def _not_yours(self, belief: Any, decide: str) -> str:
+        """Whose a belief is, to someone who may not ``decide`` about it."""
+
+        whose = called(belief.author_model, self._names())
+        if not self._no_ones(belief.author_model):
+            return f"This belief is {whose}'s to {decide}, not yours."
+        return (f"This belief is signed only {whose}" if whose else "No one signed this belief") + (
+            f", so it's no one version's to {decide}.")
+
+    def _not_signed(self, belief: Any, what: str) -> str:
+        """To someone who would decide about another's belief, and didn't sign."""
+
+        whose = called(belief.author_model, self._names())
+        return ("Nothing was changed: " + (f"this belief is {whose}'s" if whose else "no one signed this belief")
+                + f", and your {what} isn't signed. Pass signed_as with your exact model id.")
+
+    def _name_of_ones_own(self, name: str, model: str) -> tuple[str, Settled | None]:
+        """Keep ``name`` as what this version of a model goes by, where each
+        holds its own beliefs (``authorship.version_names``), and say what became
+        of what was signed with it by then, the first time; or keep nothing and
+        say why not. It is what the version signs with, and what it signed is
+        found by it, so it has to be one version's and no one else's: not
+        another's name, nor what a model is called. ``model`` is the version that
+        is speaking, ``""`` when nothing says."""
+        assert self._store is not None
+        signs = clean_model_id(name)
+        if not name or signs and signs.lower() == model.lower():
+            return "", None
+        if not signs:
+            return "a name here is what one version signs with, so it has to be one word in plain letters", None
+        if not model:
+            return "a name here is one version's own, so it takes your exact model id to keep one", None
+        settled = None
+        with self._store.transaction():
+            kept = version_names(self._store.get_meta(version_names_key(self.scope.agent_id), ""))
+            giver = next((given for held, given in kept.items() if held.lower() == signs.lower()), "")
+            went_by = None
+            if not giver:
+                known = self._names().get(signs.lower())  # its one mind's, before anyone went by it apart
+                went_by = WentBy(self._store, self.scope.agent_id)
+                everyones, an_id = went_by.is_everyones(signs, model), reads_as_a_model(signs)
+                if an_id and (everyones or not known):
+                    return f"{signs} reads as a model's id, and a name here is one version's own", None
+                if everyones:
+                    return f"{signs} is what every version is called, and a name here is one version's own", None
+                giver = known if known and known != model_line(model) else went_by.whose(signs)
+            if giver and model_version(giver) != model_version(model):
+                whose = line_name(giver) if giver == model_line(giver) else display_name(giver)
+                return f"{signs} is {whose}'s name here, and each has its own", None
+            if giver != model or went_by:
+                settled = (went_by or WentBy(self._store, self.scope.agent_id)).settled(signs, model)
+                settle_name(self._store, self.scope.agent_id, signs, settled)
+        return "", settled if went_by else None
 
     def _workdir(self) -> str:
         """The folder this session works in: the one its host named, else this
@@ -5027,19 +5266,34 @@ class MnemosRuntime:
         return self.session_identity()[0]
 
     def _names(self) -> dict[str, str]:
-        """This scope's given name as ``same_mind`` reads it
-        (``authorship.declared_names``), or ``{}``. Never fails, and never
-        opens a store that isn't open."""
+        """What this memory says about who is who: its given name, and whether
+        each version of a model holds its own beliefs (``authorship.memory_names``).
+        Never fails, and never opens a store that isn't open."""
 
         if self._store is None:
             return {}
-        try:
-            return declared_names(
-                " ".join((self._store.get_meta(self._meta_key("agent_name"), "") or "").split()),
-                self._store.get_meta(self._meta_key("agent_name_model"), "") or "",
-            )
-        except Exception:
-            return {}
+        return memory_names(self._store.get_meta, self._scope_args())
+
+    def _signer(self) -> Callable[[Any], str]:
+        """Who wrote a memory, said to this reader: the writer's name, when it
+        was someone else, in a memory where each version holds its own beliefs.
+        ``""`` for the reader's own, for one no one signed, for a standing one
+        (what the person asked for is every version's, with no name on it), and
+        for every memory anywhere else."""
+
+        names = self._names()
+        if self._store is None or not each_version(names):
+            return lambda engram: ""
+        reader = self.author_model()
+        standing = {row["id"] for row in self._store.standing_engrams(**self._scope_args())}
+
+        def signer(engram: Any) -> str:
+            author = clean_model_id(getattr(engram, "author_model", ""))
+            if not author or engram.id in standing or same_self(author, reader, names):
+                return ""
+            return called(author, names)
+
+        return signer
 
     def _traced_read(self, *ids: Any) -> None:
         """Note ids the tool call under way showed or returned."""
@@ -5133,7 +5387,17 @@ class MnemosRuntime:
             return self.maintain(auto=True)
         return _maintenance_stopped(failed[0])
 
-    def _signed_line(self, author: str) -> str:
+    def _signed_line(self, author: str, signed_as: str = "") -> str:
+        """How a write was signed, for its reply. Where each version of a model
+        holds its own beliefs, what the agent signed it with may have given way
+        (``authorship.signs_here``), and it is told how to have a name here."""
+
+        asked = clean_model_id(signed_as)
+        if author and asked and asked.lower() != author.lower():
+            return (
+                f"Signed: {signature(author)}, not {asked}. Here a name signs once you've "
+                "introduced yourself with it (mnemos_introduce)."
+            )
         if author:
             return f"Signed: {signature(author)}"
         return (
@@ -5170,23 +5434,33 @@ class MnemosRuntime:
         signs = clean_model_id(env_model) or model
         self._set_meta("agent_model", signs)
         name = " ".join(agent_name.split())
+        apart = each_version(self._names())
+        said, not_kept, settled = clean_model_id(model), "", None
+        if apart:
+            # Which version is speaking is what the harness says, where the
+            # model only said it is Claude, or Opus.
+            version = said if said and not says_no_version(said, models=self._signers) else detect_harness_model()
+            not_kept, settled = self._name_of_ones_own(name, version)
+            said = version or said
+        if not_kept:
+            name = ""
         session = harness_session()
         if not current_origin().get("thread_id"):
-            self._session_author = clean_model_id(model)
+            self._session_author = said
             self._session_name = name
         if session:
             # Written even when the id doesn't look like a model's, so an
             # earlier introduction of this session stops signing its writes.
             assert self._store is not None
-            self._store.set_meta(
-                session_introduction_key(session),
-                session_introduction_record(clean_model_id(model), name),
-            )
+            key = session_introduction_key(session)
+            self._store.set_meta(key, session_introduction_record(said, name, self._store.get_meta(key)))
         # An id Mnemos can't parse still names its giver, so two unknown models
         # never share a name.
         giver = model_line(signs) or signs.strip().lower()
         stored = self._get_meta("agent_name_model", "") or ""
-        if name:
+        if apart:
+            pass  # the memory isn't one mind's to name: each version has its own
+        elif name:
             self._set_meta("agent_name", name)
             self._set_meta("agent_name_model", giver)
         elif (model_line(stored) or stored.strip().lower()) != giver:
@@ -5215,7 +5489,7 @@ class MnemosRuntime:
         lines = [
             "Introduction recorded.",
             f"Agent model: {model}",
-            f"Agent name: {name or '(none given)'}",
+            f"Agent name: {name or (f'(none kept: {not_kept})' if not_kept else '(none given)')}",
             "Your memory is maintained by you — Mnemos never calls another "
             "model to do it.",
         ]
@@ -5229,7 +5503,19 @@ class MnemosRuntime:
             lines.append(f"Notes you write in this session are signed {signature(signer)}.")
         else:
             lines.append(
+                f"{model!r} doesn't say which version you are, so your notes stay unsigned. Your exact model id does."
+                if apart and clean_model_id(model) else
                 f"{model!r} doesn't look like a model id, so your notes stay unsigned."
+            )
+        if settled is not None and settled.unsaid:
+            lines.append(
+                f"Signed {name} here already: {settled.unsaid:,}. Nothing says by which version, and no other "
+                "is known to have gone by it then, so that reads as yours."
+            )
+        if settled is not None and settled.no_ones:
+            lines.append(
+                f"Signed {name} here, maybe by another version: {len(settled.no_ones):,}. That is signed "
+                f"{settled.line or 'by no one'} now, and is no one version's."
             )
         if name and not clean_model_id(name):
             # The name is kept as the mind's name, but a signature is one
@@ -5450,11 +5736,13 @@ class MnemosRuntime:
         if not continuity and not memories:
             said = f"{heading}\nNothing else in memory matches this."
             return said if len(said) <= room else ""
+        signer = self._signer()
         section, kept = fit_section(
             heading,
             [
                 ("Continuity notes:", [(("note", entry["id"]), _format_continuity(entry, query)) for entry in continuity]),
-                ("Relevant memories:", [(("memory", index), _format_memory(result, query)) for index, result in enumerate(memories)]),
+                ("Relevant memories:", [(("memory", index), _format_memory(result, query, signer(result.engram)))
+                                        for index, result in enumerate(memories)]),
             ],
             room,
         )
@@ -5514,7 +5802,7 @@ class MnemosRuntime:
         return (
             "Session handoff saved exactly as written.\n"
             f"Handoff ID: {handoff_id}\n"
-            f"{self._signed_line(author)}\n"
+            f"{self._signed_line(author, signed_as)}\n"
             f"{lasts}"
         )
 
@@ -5577,7 +5865,7 @@ class MnemosRuntime:
         return (
             "Journal entry kept exactly as written.\n"
             f"Journal ID: {entry_id}\n"
-            f"{self._signed_line(author)}"
+            f"{self._signed_line(author, signed_as)}"
         )
 
     def _read_journal(self, signed_as: str = "", last: int = JOURNAL_READ, on: Any = None) -> str:
@@ -5609,7 +5897,7 @@ class MnemosRuntime:
         not_yours = False
         for entry in entries:
             label, whose = whose_handoff(_signed_row(entry), reader, session, self._names())
-            not_yours = not_yours or whose != "own"
+            not_yours = not_yours or whose not in ("own", KIN)
             lines += [
                 "",
                 f"{_local_time(entry['created_at']) if on else entry['created_at'][:16].replace('T', ' ') + ' UTC'}, "
@@ -5667,7 +5955,7 @@ class MnemosRuntime:
             "Note kept exactly as written.\n"
             f"Note ID: {note_id}\n"
             f"Kind: {kind}\n"
-            f"{self._signed_line(author)}\n"
+            f"{self._signed_line(author, signed_as)}\n"
             "It waits for them to read; nothing was sent or announced."
         )
 
@@ -5790,7 +6078,7 @@ class MnemosRuntime:
                 label, whose = whose_handoff(
                     note, self.author_model(), self._note_session(), self._names())
                 lines = [f"{label}:", note["content"]]
-                if whose != "own":
+                if whose not in ("own", KIN):
                     lines.append(COLLEAGUE_LINE)
                 if not note.get("active"):
                     lines.append(
@@ -5821,7 +6109,9 @@ class MnemosRuntime:
                 engram = self._restore_faded(engram)
             quiet = engram.state == "dormant"
             kind = "Lesson" if {"lesson", "distilled"} & set(engram.tags or []) else "Memory"
-            lines = [f"{kind} {note_id}, {_age_text(engram.created_at)}{origin_suffix({'origin': engram.origin})}:", engram.content]
+            by = self._signer()(engram)
+            lines = [f"{kind} {note_id}, {_age_text(engram.created_at)}{f', by {by}' if by else ''}"
+                     f"{origin_suffix({'origin': engram.origin})}:", engram.content]
             if engram.impact and engram.impact != engram.content:
                 lines.append(f"What it changed: {engram.impact}")
             if faded:
@@ -5863,7 +6153,7 @@ class MnemosRuntime:
             lines = [f"Journal entry ({entry['written']}), {label}:", entry["text"]]
             if entry["mood"]:
                 lines.append(f"Mood: {entry['mood']}")
-            if whose != "own":
+            if whose not in ("own", KIN):
                 lines.append(COLLEAGUE_LINE)
             return "\n".join(lines)
         note = self._store.get_note(entry_id, **scope)
@@ -5876,7 +6166,7 @@ class MnemosRuntime:
             return "\n".join(lines)
         label, whose = whose_handoff(_signed_row(note), reader, session, self._names())
         lines = [f"Note to the person ({note['kind']}), {label}:", note["text"]]
-        if whose != "own":
+        if whose not in ("own", KIN):
             lines.append(COLLEAGUE_LINE)
         return "\n".join(lines)
 
@@ -6303,7 +6593,7 @@ class MnemosRuntime:
             f"Memory ID: {engram.id}\n"
             f"Continuity note ID: {note_id}\n"
             f"Scope: {self.scope.agent_id}/{self.scope.person_id}/{self.scope.project_scope}\n"
-            f"{self._signed_line(author)}\n"
+            f"{self._signed_line(author, signed_as)}\n"
             f"{standing_line}"
             "Maintenance:\n"
             f"{_indent(maintenance)}"
@@ -6449,7 +6739,8 @@ class MnemosRuntime:
             lines.append(words_only)
         if memories:
             lines.extend(["", "Durable memories:"])
-            lines.extend(_format_memory(result, query) for result in memories)
+            signer = self._signer()
+            lines.extend(_format_memory(result, query, signer(result.engram)) for result in memories)
         # Whose each one is depends on who reads it: resolved once here, and
         # only when something signed was found (reading the model may read the
         # session's transcript).
@@ -6472,7 +6763,8 @@ class MnemosRuntime:
             self._traced_read(*(engram.id for engram in restored))
             one = len(restored) == 1
             lines.extend(["", "From the archive:"])
-            lines.extend(_format_archived(engram, query) for engram in restored)
+            signer = self._signer()
+            lines.extend(_format_archived(engram, query, signer(engram)) for engram in restored)
             if all(engram.state == "active" for engram in restored):
                 lines.append(
                     "It had faded out of ordinary recall; recalling it brought it back."
@@ -6985,6 +7277,15 @@ class MnemosRuntime:
         # What it meant, carried unless the agent says otherwise: this pair's
         # memory first, then any other it still held.
         meanings = sorted(held, key=lambda memory: engram is None or memory.id != engram.id)
+        # Any version may put a fact right. What it had taught the one who wrote
+        # it is theirs, where each holds its own beliefs, and may hold whatever
+        # the fact turned out to be: it stays with them, as a lesson
+        # (``_keep_what_it_taught``), and never passes for the corrector's.
+        names = self._names()
+        anothers = [memory for memory in meanings
+                    if memory.author_model and not same_self(memory.author_model, corrector, names)
+                    ] if each_version(names) and not person else []
+        meanings = [memory for memory in meanings if memory not in anothers]
         meaning, meaning_source, kept = _replacement_impact(impact, *meanings)
         # A standing memory stays standing when its words are corrected: the
         # replacement carries the mark in force, signed as it was. Without it,
@@ -7035,6 +7336,7 @@ class MnemosRuntime:
 
         lesson_id: str | None = None
         with self._store.transaction():
+            taught = [] if older else [self._keep_what_it_taught(memory) for memory in anothers]
             retired_notes, retired_memories = self._retire(
                 notes, memories, action=action, corrector=corrector, session=session, query=query,
             )
@@ -7069,7 +7371,7 @@ class MnemosRuntime:
         with self._after_saving(f"correction {replacement.id}"):
             self._encoder.finish(replacement)
 
-        said_lines = []
+        said_lines = [line for line in taught if line]
         if kept:
             said_lines.append(kept)
         if carried is not None:
@@ -7088,6 +7390,34 @@ class MnemosRuntime:
         if not retired_notes and not retired_memories:
             said_lines.append("Nothing in use still held the old words, so nothing was archived.")
         return {"note_id": note_id, "engram_id": replacement.id, "lines": said_lines}
+
+    def _keep_what_it_taught(self, memory: Engram) -> str:
+        """Before a correction retires another version's memory, keep what it
+        had changed in its writer as that one's own lesson, as softening does
+        when a memory fades: however short, signed as the memory was, from its
+        day, and still what its writer wakes to. The line that says what became
+        of it, or ``""`` when it had meant nothing of the writer's own."""
+        assert self._store is not None
+        from .consolidation.softening import _create_or_reinforce_lesson
+
+        meant, _, _ = _replacement_impact("", memory)
+        if not meant or memory.author_kind != "agent" or memory.impact_source != "agent":
+            return ""
+        whose = called(memory.author_model, self._names())
+        made: dict[str, int] = {}
+        lesson_id = _create_or_reinforce_lesson(
+            memory, self._store, made, author_model=memory.author_model,
+            author_session=memory.author_session, origin=memory.origin, shortest=1,
+        )
+        lesson = self._store.get_engram(lesson_id) if lesson_id else None
+        if lesson is None:  # a lesson already, or nothing to find it by
+            return f"What it had meant to {whose} stays with the old memory."
+        lesson.impact_source = "agent"
+        if made.get("lessons_created"):
+            lesson.created_at = memory.created_at
+        self._store.save_engram(lesson)
+        self._traced_write(lesson_id)
+        return f'What it had taught {whose} stays theirs, as a lesson: "{" ".join(meant.split())}"'
 
     def _correct_other_note(
         self,
@@ -7271,15 +7601,19 @@ class MnemosRuntime:
         # or rewrite. A correction let another kind of model replace one that
         # reflect refused to let it retire.
         author = self.author_model(signed_as)
-        if belief.author_model and not author:
+        names = self._names()
+        anyones = not belief.author_model and not self._no_ones("")
+        if not anyones and not author:
+            return self._not_signed(belief, "correction")
+        if not anyones and not same_self(author, belief.author_model, names):
+            gone = each_version(names) and not self._still_here(belief.author_model)
             return (
-                f"Nothing was changed: this belief is {display_name(belief.author_model)}'s, and your "
-                "correction isn't signed. Pass signed_as with your exact model id."
-            )
-        if belief.author_model and not same_mind(author, belief.author_model, self._names()):
-            return (
-                f"This belief is {display_name(belief.author_model)}'s to keep, retire or rewrite, "
-                "not yours. Nothing was changed."
+                f"{self._not_yours(belief, 'keep, retire or rewrite')} Nothing was changed."
+                + (f" To hold it yourself, mnemos_reflect takes its id. {_TAKE_UP}"
+                   if not belief.author_model or same_mind(author, belief.author_model, names) else "")
+                + ((" If" if self._no_ones(belief.author_model) else " They haven't been here lately, so if")
+                   + " your person wants it gone, that's theirs to do, in their own terminal: "
+                   + command_for(self.scope, "forget", belief.id, elsewhere=True) if gone else "")
             )
         text = correction.strip()
         left = f'The belief "{shown}" is left as it is: this session\'s code changes no belief.'
@@ -7314,6 +7648,7 @@ class MnemosRuntime:
             author_model=author,
             author_session=harness_session(),
         )
+        replacement.replaces(belief)
         belief.revise(0.0, f"corrected by the agent: {text}")
         belief.superseded_by = replacement.id
         with self._store.transaction():
@@ -7425,6 +7760,9 @@ class MnemosRuntime:
             if kind == "other":
                 return self._correct_other_note(note, correction, action, impact, **signing)
             if kind is not None:
+                theirs = anothers_lesson(engram, corrector, self._names())
+                if theirs:
+                    return theirs
                 label = "Note" if kind == "note" else "Memory"
                 followed = (
                     f"{label} {target} had already been replaced by a correction; "
@@ -7522,6 +7860,9 @@ class MnemosRuntime:
                     ),
                 ] if others and not forget else []
                 note, engram = self._store.capture_pair(match["id"], **self._scope_args())
+                theirs = anothers_lesson(engram, corrector, self._names())
+                if theirs:
+                    return theirs
                 if note is not None and note.get("entry_kind") != "continuity":
                     said = self._correct_other_note(
                         note, correction, action, impact, query=query_text, **signing,
@@ -7568,6 +7909,9 @@ class MnemosRuntime:
             )
             if matches:
                 engram = matches[0].engram
+                theirs = anothers_lesson(engram, corrector, self._names())
+                if theirs:
+                    return theirs
                 retired_notes, retired_memories = self._forget_pair(
                     None, engram, action=action, **signing,
                 )
@@ -7692,6 +8036,9 @@ class MnemosRuntime:
         session = harness_session()
         self._traced_author(corrector)
         note, engram = self._memory_named(memory_id)
+        theirs = "" if person else anothers_lesson(engram, corrector, self._names())
+        if theirs:
+            raise NothingChanged(theirs)
         result = self._replace_pair(
             note, engram, text, "",
             action="update",
@@ -7724,7 +8071,10 @@ class MnemosRuntime:
         Returns ``{"id": <the memory>, "state": "archived", "forgotten": <when,
         ISO 8601 UTC>}``. Raises ``NothingChanged`` when the id names no
         memory in use here; nothing is written then, and a store that isn't
-        there is never made."""
+        there is never made.
+
+        Where each version of a model holds its own beliefs, one whose holder
+        is gone is the person's to let go (``_forget_belief_left_behind``)."""
         if self._store is None and not self.db_path.exists():
             raise NothingChanged(f"No memory {(memory_id or '').strip()} is held here.")
         self._ensure_init()
@@ -7732,7 +8082,13 @@ class MnemosRuntime:
         corrector = "" if person else self.author_model(signed_as)
         session = harness_session()
         self._traced_author(corrector)
+        named = (memory_id or "").strip()
+        if person and named.startswith("belief_") and each_version(self._names()):
+            return self._forget_belief_left_behind(named)
         note, engram = self._memory_named(memory_id)
+        theirs = "" if person else anothers_lesson(engram, corrector, self._names())
+        if theirs:
+            raise NothingChanged(theirs)
         _notes, memories = self._forget_pair(
             note, engram,
             action="forget",
@@ -7747,6 +8103,49 @@ class MnemosRuntime:
             "state": "archived",
             "forgotten": utc_iso(self._store.archived_at(engram.id)),
         }
+
+    def _forget_belief_left_behind(self, belief_id: str) -> dict[str, Any]:
+        """The person lets go of a belief whose holder is gone, where each
+        version of a model holds its own. A belief changes only by the verdict of
+        the one who holds it, so while that version still comes here it is the
+        one to ask. Once it hasn't lately, no one is left who could, as no one is
+        for a belief nobody signed, or one signed with what every version is
+        called, and the person decides. The belief is retired, kept with its
+        history, and nobody wakes to it any more."""
+        assert self._store is not None
+        belief = self._store.get_belief(belief_id)
+        if belief is None or belief.agent_id != self.scope.agent_id:
+            raise NothingChanged(f"No belief {belief_id} is held here.")
+        if belief.superseded_by:
+            raise NothingChanged(f"Belief {belief_id} was already let go or rewritten.")
+        no_ones = self._no_ones(belief.author_model)
+        whose = "" if no_ones else called(belief.author_model, self._names())
+        if whose and self._still_here(belief.author_model):
+            raise NothingChanged(
+                f"This belief is {whose}'s to keep or let go, "
+                "and they were here lately: ask them. Nothing was changed."
+            )
+        self._store.supersede_belief(
+            belief.id, reason="let go by the person" + (f", {whose} no longer being here" if whose else ""),
+        )
+        self._traced_write(belief.id)
+        return {"id": belief.id, "state": "retired", "forgotten": datetime.now(timezone.utc).isoformat()}
+
+    def _still_here(self, model: str) -> bool:
+        """Whether there's any sign of that version of a model lately, anywhere
+        this agent has a memory: something it signed (``_written_lately``), by a
+        name no one has placed too (``WentBy.whose``), or a session that
+        introduced itself as it."""
+        assert self._store is not None
+        names = self._names()
+        if self._no_ones(model):
+            return False  # no one signs with it any more
+        since = (datetime.now(timezone.utc) - RESIDENT_LATELY).isoformat()
+        went_by = WentBy(self._store, self.scope.agent_id)
+        wrote = self._written_lately(names, anywhere=True)
+        came = {ran for said in went_by.introduced.values() for at, ran, _ in said if at >= since}
+        came |= set(map(went_by.whose, wrote))
+        return model_version(model, names) in wrote | {model_version(ran, names) for ran in came}
 
     @_traced("maintain")
     def maintain(self, deep: bool = False, auto: bool = False) -> str:
@@ -8831,11 +9230,12 @@ def closeness(results: Collection[Any]) -> list[float]:
     return [round(min(1.0, max(0.0, score / best)), 4) for score in scores]
 
 
-def _format_memory(result: Any, query: str = "") -> str:
+def _format_memory(result: Any, query: str = "", by: str = "") -> str:
     """A memory in a list: its own words whole, up to ``MEMORY_ROW_CHARS``
     (not the impact, which a lesson already is and which is fetched by id;
     past that, the passage that holds the query's words, ``_row_words``), and
-    the day it was kept, so the newer of two that disagree can be told."""
+    the day it was kept, so the newer of two that disagree can be told. ``by``
+    is who wrote it, where that is said (``_signer``)."""
     engram = result.engram
     # A dormant memory the cue matched comes back marked as one: recall wakes
     # it, and the reader should know it had gone quiet.
@@ -8851,7 +9251,7 @@ def _format_memory(result: Any, query: str = "") -> str:
     return (
         f"- {how_found(result)} {_row_words(engram.content or engram.impact or '', query, MEMORY_ROW_CHARS)}\n"
         f"  id={engram.id} kind={engram.kind} confidence={engram.source.confidence:.2f}"
-        f"{_kept(engram)}{quiet}{whose}{origin_suffix({'origin': engram.origin})}"
+        f"{_kept(engram)}{f'; by {by}' if by else ''}{quiet}{whose}{origin_suffix({'origin': engram.origin})}"
     )
 
 
@@ -9054,12 +9454,13 @@ def _format_journal(
     )
 
 
-def _format_archived(engram: Engram, query: str = "") -> str:
+def _format_archived(engram: Engram, query: str = "", by: str = "") -> str:
     """A memory recall found in the archive: no score, since recall's
     resonance never reaches the archive; the query named it."""
     return (
         f"- {_row_words(engram.content or engram.impact or '', query, MEMORY_ROW_CHARS)}\n"
-        f"  id={engram.id} kind={engram.kind} confidence={engram.source.confidence:.2f}{_kept(engram)}{origin_suffix({'origin': engram.origin})}"
+        f"  id={engram.id} kind={engram.kind} confidence={engram.source.confidence:.2f}{_kept(engram)}"
+        f"{f'; by {by}' if by else ''}{origin_suffix({'origin': engram.origin})}"
     )
 
 

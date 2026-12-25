@@ -18,10 +18,12 @@ imported where fcntl is missing: knowing about them must not need it.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
@@ -170,17 +172,13 @@ def hours_via(config_dir=None, environ=None) -> str:
         return ""
 
 
-# Claude Code's own names for Claude's models (``is_claude``).
-_CLAUDE_ALIASES = ("opus", "sonnet", "haiku", "fable", "opusplan", "best", "default")
-
-
 def is_claude(model: str) -> bool:
     """Whether a model id names one of Claude's models, by its id or by Claude
     Code's own names for them (``opus``, ``sonnet``, ...)."""
     model = (model or "").strip().lower()
-    from ..authorship import model_line
+    from ..authorship import CLAUDE_ALIASES, model_line
 
-    return "claude" in model or model_line(model) in _CLAUDE_ALIASES
+    return "claude" in model or model_line(model) in CLAUDE_ALIASES
 
 
 def hours_cost(via: str, *, whose: str = "your", thinks: str = "the agent thinks") -> str:
@@ -436,13 +434,36 @@ def record_hour_runner(agent_id: str, runner: str, model: str | None = None) -> 
     return _keep(agent_id, change)
 
 
+def version_key(version: str) -> str:
+    """A version's model id, as a job, a file or a folder of its own is named: the
+    id itself, or, for one with characters a name can't have, what's left of it
+    and a mark of its own, so two ids never share a job."""
+    key = re.sub(r"[^A-Za-z0-9._-]+", "-", version).strip("-.")
+    return key if key == version else f"{key}-{hashlib.sha256(version.encode()).hexdigest()[:8]}"
+
+
+def hour_versions(agent_id: str, kind: str = "") -> list[str]:
+    """The versions of this agent's model that have hours of their own here, by
+    model id (``mnemos hours on ... --for``): where each version holds its own
+    beliefs, several can share a memory, and each its own time in it. Read from
+    their jobs, whatever is kept about them, so none is ever scheduled that
+    nothing lists. With ``kind``, those whose own ``kind`` of hour is on."""
+    from . import scheduler
+
+    return [version for version, kinds in scheduler.version_hours(agent_id).items()
+            if not kind or (kind in kinds and _hour_scheduled(agent_id, kind, version))]
+
+
 def record_hour(
     agent_id: str, kind: str, *, at=None, minutes: int | None = None, online: bool | None = None,
+    model: str | None = None, version: str = "",
 ) -> bool:
     """Keep one hour's settings: when it starts (``at``, "HH:MM" or (hour,
-    minute)), how long it may last (``minutes``) and whether it may go online
-    (``online``; a dream never may). What isn't given stays as it was. Raises
-    ValueError for a setting no hour can have."""
+    minute)), how long it may last (``minutes``), whether it may go online
+    (``online``; a dream never may) and the model it runs (``model``; ``""``
+    takes that out). What isn't given stays as it was. ``version`` is whose
+    hour it is, when a version of the model has its own (``hour_versions``).
+    Raises ValueError for a setting no hour can have."""
     if kind not in HOUR_KINDS:
         raise ValueError(f"There's no hour called {kind!r}.")
     if at is not None:
@@ -456,7 +477,11 @@ def record_hour(
         raise ValueError("A dream never goes online.")
 
     def change(kept: dict) -> None:
-        hours = kept.get("hours") if isinstance(kept.get("hours"), dict) else {}
+        whole, whose = kept, "hours"
+        if version:
+            whole, whose = kept.get("versions") if isinstance(kept.get("versions"), dict) else {}, version
+            kept["versions"] = whole
+        hours = whole.get(whose) if isinstance(whole.get(whose), dict) else {}
         hour = hours.get(kind) if isinstance(hours.get(kind), dict) else {}
         if at is not None:
             hour["at"] = at
@@ -464,42 +489,50 @@ def record_hour(
             hour["minutes"] = minutes
         if online is not None and kind in ONLINE_KINDS:
             hour["online"] = bool(online)
+        if model:
+            hour["model"] = model
+        elif model is not None:
+            hour.pop("model", None)
         hours[kind] = hour
-        kept["hours"] = hours
+        whole[whose] = hours
 
     return _keep(agent_id, change)
 
 
-def _recorded(kept: dict, kind: str) -> dict:
-    hours = kept.get("hours")
+def _recorded(kept: dict, kind: str, version: str = "") -> dict:
+    whole = kept.get("versions") if version else kept
+    hours = whole.get(version or "hours") if isinstance(whole, dict) else None
     hour = hours.get(kind) if isinstance(hours, dict) else None
     return hour if isinstance(hour, dict) else {}
 
 
-def _online(kept: dict, kind: str, mine_scheduled) -> bool:
+def _online(kept: dict, kind: str, mine_scheduled, version: str = "") -> bool:
     """Whether ``kind`` may go online: what the person chose for it, and for
     an own hour nobody has chosen for, whether it is scheduled right now
     (``mine_scheduled``, asked only then)."""
     if kind not in ONLINE_KINDS:
         return False
-    recorded = _recorded(kept, kind).get("online")
+    recorded = _recorded(kept, kind, version).get("online")
     if isinstance(recorded, bool):
         return recorded
+    if version:
+        return False
     # The legacy rule: an own hour set up before this setting existed had the
     # web, and keeps it while it stays scheduled. Every way of turning an hour
     # on records this setting, so the rule covers only those hours.
     return kind == "mine" and bool(mine_scheduled())
 
 
-def hour_online(agent_id: str, kind: str) -> bool:
-    """Whether this agent's ``kind`` hour may go online. An hour the person
+def hour_online(agent_id: str, kind: str, version: str = "") -> bool:
+    """Whether this agent's ``kind`` hour, or its ``version``'s own, may go
+    online. An hour the person
     hasn't chosen for is offline, except an own hour that is scheduled right
     now: it was set up before this setting existed and keeps the web it had.
     A dream never goes online."""
     def mine_scheduled() -> bool:
         return _hour_scheduled(agent_id, "mine")
 
-    return _online(_kept(agent_id), kind, mine_scheduled)
+    return _online(_kept(agent_id), kind, mine_scheduled, version)
 
 
 def hour_settings(agent_id: str) -> dict[str, dict]:
@@ -517,16 +550,16 @@ def hour_settings(agent_id: str) -> dict[str, dict]:
     return {kind: _settings(kept, kind, mine_scheduled) for kind in HOUR_KINDS}
 
 
-def _chosen_minutes(kept: dict, kind: str) -> int | None:
-    minutes = _recorded(kept, kind).get("minutes")
+def _chosen_minutes(kept: dict, kind: str, version: str = "") -> int | None:
+    minutes = _recorded(kept, kind, version).get("minutes")
     return minutes if _minutes_ok(minutes) else None
 
 
-def chosen_minutes(agent_id: str, kind: str) -> int | None:
+def chosen_minutes(agent_id: str, kind: str, version: str = "") -> int | None:
     """The minutes the person chose for this hour, or None when they chose
     none or what is kept isn't a length an hour can have. ``hour_settings``
     fills in the rest; this says only what was chosen."""
-    return _chosen_minutes(_kept(agent_id), kind)
+    return _chosen_minutes(_kept(agent_id), kind, version)
 
 
 def above_zero(value, *, whole: bool):
@@ -570,6 +603,16 @@ def configured_minutes(kind: str) -> int | float | None:
             f"life.minutes.{kind} in Mnemos's config needs a number of minutes above zero, not {value!r}."
         )
     return int(number) if number.is_integer() else number
+
+
+def hour_models(agent_id: str) -> dict[str, str]:
+    """The model the person chose for one of this agent's hours alone, by hour;
+    an hour with none of its own isn't in it. Kept with that hour's other
+    settings, so scheduling the hours again never loses it. It comes before the
+    machine's ``life.model`` (``life.hour_mind``)."""
+    kept = _kept(agent_id)
+    chosen = {kind: _recorded(kept, kind).get("model") for kind in HOUR_KINDS}
+    return {kind: model.strip() for kind, model in chosen.items() if isinstance(model, str) and model.strip()}
 
 
 def _config_file() -> Path:
@@ -621,10 +664,10 @@ def set_configured_hour_model(model: str) -> None:
     atomic_write_text(path, json.dumps(config, indent=2) + "\n")
 
 
-def _minutes(kept: dict, kind: str):
+def _minutes(kept: dict, kind: str, version: str = ""):
     """How long the hour lasts: what the person chose, else what Mnemos's
     config says, else the default."""
-    chosen = _chosen_minutes(kept, kind)
+    chosen = _chosen_minutes(kept, kind, version)
     if chosen is not None:
         return chosen
     try:
@@ -634,58 +677,96 @@ def _minutes(kept: dict, kind: str):
     return DEFAULT_MINUTES[kind] if configured is None else configured
 
 
-def _settings(kept: dict, kind: str, mine_scheduled) -> dict:
-    recorded = _recorded(kept, kind)
+def _settings(kept: dict, kind: str, mine_scheduled, version: str = "") -> dict:
+    recorded = _recorded(kept, kind, version)
     at = parse_clock(recorded.get("at")) or DEFAULT_AT[kind]
     return {
         "at": clock_text(at),
-        "minutes": _minutes(kept, kind),
-        "online": _online(kept, kind, mine_scheduled),
+        "minutes": _minutes(kept, kind, version),
+        "online": _online(kept, kind, mine_scheduled, version),
     }
 
 
-def _hour_job(kind: str):
+def _hour_job(kind: str, version: str = ""):
     from . import scheduler
 
-    return next(job for job in scheduler.HOUR_JOBS if job.name == f"hour-{kind}")
+    return next(job for job in scheduler.hour_jobs(version=version) if scheduler.hour_kind(job) == kind)
 
 
-def _hour_scheduled(agent_id: str, kind: str) -> bool:
+def _hour_scheduled(agent_id: str, kind: str, version: str = "") -> bool:
     from . import scheduler
 
     backend = scheduler.detect_backend()
     if backend == "unsupported":
         return False
     crontab = scheduler.read_crontab() if backend == "crontab" else ""
-    return scheduled(agent_id, _hour_job(kind), backend, crontab)
+    return scheduled(agent_id, _hour_job(kind, version), backend, crontab)
 
 
-def hours_now(agent_id: str) -> dict[str, dict]:
+def _first_free(at: tuple[int, int], minutes, taken: list[tuple[tuple[int, int], float]]) -> tuple[int, int]:
+    """The first time from ``at`` on when an hour ``minutes`` long runs into none
+    of ``taken`` (when each starts, and how long it may last), midnight or not."""
+    day, start = 24 * 60, at[0] * 60 + at[1]
+    for _ in taken:
+        for (hour, minute), length in taken:
+            theirs = hour * 60 + minute
+            if (theirs - start) % day < minutes or (start - theirs) % day < length:
+                start = (theirs + math.ceil(length)) % day
+                break
+        else:
+            break
+    return start // 60, start % 60
+
+
+def hours_now(agent_id: str, version: str = "", minutes: dict[str, int] | None = None) -> dict[str, dict]:
     """Each hour as it is on this machine now: ``{kind: {"on": bool, "at":
     "HH:MM", "minutes": n, "online": bool}}``. ``on`` is whether its job is
     scheduled; ``at`` is when it runs when it is (read from the job), else
     the time it would start at. An hour that's off says what it would be if
     turned on: offline, since turning one on from off keeps it offline unless
-    the person asks (``hour_online`` and what's kept don't change)."""
+    the person asks (``hour_online`` and what's kept don't change).
+
+    ``version``'s own hours, when it is given (``hour_versions``). Where a
+    version has its own, one that is off would start at its own time, or once
+    whatever is on then is over (counting ``minutes``, the lengths they are
+    being turned on with), so several minds in one memory take their turns
+    without anyone working out when."""
     from . import scheduler
 
     kept = _kept(agent_id)
     backend = scheduler.detect_backend()
-    on: dict[str, bool] = {kind: False for kind in HOUR_KINDS}
-    when: dict[str, tuple[int, int] | None] = {kind: None for kind in HOUR_KINDS}
-    if backend != "unsupported":
-        crontab = scheduler.read_crontab() if backend == "crontab" else ""
-        blueprint = scheduler.plan(
-            agent_id=agent_id, mnemos_command="mnemos", has_model=False, backend=backend,
-        )
-        for entry in blueprint["hours"]:
-            kind = entry["job"].name.removeprefix("hour-")
-            on[kind] = scheduled(agent_id, entry["job"], backend, crontab)
-            if on[kind]:
-                when[kind] = scheduler.installed_daily_at(blueprint, entry, crontab)
+    crontab = scheduler.read_crontab() if backend == "crontab" else ""
+
+    def scheduled_now(whose: str) -> tuple[dict[str, bool], dict[str, tuple[int, int] | None]]:
+        on: dict[str, bool] = {kind: False for kind in HOUR_KINDS}
+        when: dict[str, tuple[int, int] | None] = {kind: None for kind in HOUR_KINDS}
+        if backend != "unsupported":
+            blueprint = scheduler.plan(
+                agent_id=agent_id, mnemos_command="mnemos", has_model=False, backend=backend,
+                hours=scheduler.hour_jobs(version=whose),
+            )
+            for entry in blueprint["hours"]:
+                kind = scheduler.hour_kind(entry["job"])
+                on[kind] = scheduled(agent_id, entry["job"], backend, crontab)
+                if on[kind]:
+                    when[kind] = scheduler.installed_daily_at(blueprint, entry, crontab)
+        return on, when
+
+    on, when = scheduled_now(version)
+    versions = hour_versions(agent_id)
+    # Where versions have hours of their own, or are about to: when every hour
+    # that is on starts, whoever's and whichever it is, and how long it may last.
+    taken = [(at, _minutes(kept, kind, whose)) for whose in dict.fromkeys(["", *versions, version])
+             for kind, at in (when if whose == version else scheduled_now(whose)[1]).items() if at
+             ] if (version or versions) and not all(on.values()) else []
     now = {}
     for kind in HOUR_KINDS:
-        hour = _settings(kept, kind, lambda: on["mine"])
+        hour = _settings(kept, kind, lambda: on["mine"], version)
+        if taken and not on[kind]:
+            length = (minutes or {}).get(kind) or hour["minutes"]
+            free = _first_free(parse_clock(hour["at"]) or DEFAULT_AT[kind], length, taken)
+            taken.append((free, length))  # the next one may be turned on with it
+            hour["at"] = clock_text(free)
         if when[kind]:
             hour["at"] = clock_text(when[kind])
         if not on[kind]:
@@ -720,7 +801,8 @@ def quiet_hours_on(agent_id: str) -> bool:
     if backend == "unsupported":
         return False
     crontab = scheduler.read_crontab() if backend == "crontab" else ""
-    return any(scheduled(agent_id, job, backend, crontab) for job in scheduler.HOUR_JOBS)
+    return any(scheduled(agent_id, job, backend, crontab)
+               for version in ["", *hour_versions(agent_id)] for job in scheduler.hour_jobs(version=version))
 
 
 def upkeep_on(agent_id: str) -> bool:

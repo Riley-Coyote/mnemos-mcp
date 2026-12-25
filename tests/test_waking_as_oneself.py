@@ -209,6 +209,72 @@ def test_the_launch_line_is_read_only_from_claude_codes_own_process():
     assert launch_model({}, command_line=read) == "", "outside Claude Code"
 
 
+def test_the_model_is_found_when_the_flags_come_in_the_environment():
+    """The desktop app's launch line stopped naming the model in December 2026,
+    and the first Opus 5.6 session here woke with no one knowing which it was."""
+    from mnemos.authorship import launch_model
+
+    lines = {
+        1: "/Applications/Claude.app/claude --args-from-env",
+        2: "/Applications/Claude.app/claude --resume=x",
+        3: "/Applications/Claude.app/claude --args-from-env",
+        4: "/Applications/Claude.app/claude --args-from-env --model claude-sonnet-5-6",
+    }
+    flags = {
+        11: ["--output-format", "stream-json", "--model=claude-opus-5-6", "--resume=x"],
+        13: ["--append-system-prompt", "pass --model=claude-opus-4-1 if asked", "--model", "claude-fable-5-2"],
+        14: ["--model=claude-opus-5-6"],
+    }
+
+    def model(pid):
+        return launch_model({"CLAUDE_PID": str(pid)}, command_line=lambda p: lines[p - 10],
+                            environment_args=lambda p: flags.get(p, []))
+
+    assert model(11) == "claude-opus-5-6"
+    assert model(12) == "", "a line that names none was looked up in the environment"
+    assert model(13) == "claude-fable-5-2", "words in a prompt were read as a flag"
+    assert model(14) == "claude-sonnet-5-6", "the launch line comes first"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="ps")
+def test_only_the_flags_are_read_from_another_processs_environment():
+    from mnemos.authorship import _environment_args
+
+    env = {"PATH": "/usr/bin:/bin", "SECRET_KEY": "sk-not-a-real-key",
+           "CLAUDE_CODE_ARGS_FROM_ENV": json.dumps(["--model=claude-opus-5-6", "--resume=a b"]),
+           "ZED": "after"}
+    child = subprocess.Popen([sys.executable, "-c", "import sys; print(1, flush=True); sys.stdin.read()"],
+                             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    bare = subprocess.Popen([sys.executable, "-c", "import sys; print(1, flush=True); sys.stdin.read()"],
+                            env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        child.stdout.readline(), bare.stdout.readline()
+        assert _environment_args(child.pid) == ["--model=claude-opus-5-6", "--resume=a b"]
+        assert _environment_args(bare.pid) == []
+        assert _environment_args(2 ** 22 + 7) == []
+    finally:
+        for process in (child, bare):
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.parametrize("environment, flags", [
+    # A prompt that quotes the variable's own name, and a variable after it that does.
+    ('CLAUDE_CODE_ARGS_FROM_ENV=["--append-system-prompt=set CLAUDE_CODE_ARGS_FROM_ENV=[] first", "--model=opus"]',
+     ["--append-system-prompt=set CLAUDE_CODE_ARGS_FROM_ENV=[] first", "--model=opus"]),
+    ('CLAUDE_CODE_ARGS_FROM_ENV=["--model=opus"] NOTE=see CLAUDE_CODE_ARGS_FROM_ENV=on', ["--model=opus"]),
+    ('NOTE=CLAUDE_CODE_ARGS_FROM_ENV=[not json CLAUDE_CODE_ARGS_FROM_ENV=["--model=opus"]', ["--model=opus"]),
+    ("CLAUDE_CODE_ARGS_FROM_ENV=" + "[" * 200_000, []),
+    ("CLAUDE_CODE_ARGS_FROM_ENV=", []),
+    ('CLAUDE_CODE_ARGS_FROM_ENV=["--model=opus", 7, null]', ["--model=opus"]),
+], ids=["quoted in a flag", "quoted after", "quoted before", "nested too deep", "empty", "not all words"])
+def test_the_flags_are_found_whatever_else_the_environment_says(environment, flags, monkeypatch):
+    from mnemos import authorship
+
+    monkeypatch.setattr(authorship, "_ps", lambda args, pid: environment)
+    assert authorship._environment_args(2 ** 22 + 7) == flags
+
+
 # ── Whose memory it is ──
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -160,6 +161,28 @@ def resolve_scope(
         project_scope=resolved_project,
         db_path=resolved_db,
     )
+
+
+def command_for(scope: MnemosScope, *words: str, elsewhere: bool = False) -> str:
+    """A ``mnemos`` command for one agent's memory, as short as it can be: the
+    agent and the store named only where the defaults would reach another.
+    ``elsewhere``: for the person's own terminal, which may not have what this
+    process's environment says, so both are named when that says either."""
+
+    parts = ["mnemos"]
+    store = str(Path(scope.db_path).expanduser())
+    both = ["--agent-id", scope.agent_id, "--db-path", store]
+    try:
+        if elsewhere and any(map(named_in_the_environment, ("MNEMOS_AGENT_ID", "MNEMOS_DB_PATH"))):
+            return shlex.join([*parts, *both, *words])
+        if scope.agent_id != resolve_scope().agent_id:
+            parts += both[:2]
+        own = Path(resolve_scope(agent_id=scope.agent_id).db_path).expanduser().resolve()
+        if Path(store).resolve() != own:
+            parts += both[2:]
+    except Exception:
+        parts = ["mnemos", *both]
+    return shlex.join([*parts, *words])
 
 
 # The advanced MCP tools historically declared these literals as their

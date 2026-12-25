@@ -53,15 +53,17 @@ import subprocess
 import sys
 import threading
 
-from .authorship import introduced_as, session_introduction_key
+from .authorship import (
+    called, clean_model_id, each_version, memory_names, model_version, same_mind, same_self, says_no_version,
+)
 from .core.engram import _gen_ulid
 from .cue import local_day
 from .setup import state
 from .setup.state import (
     DEFAULT_MINUTES, ENDPOINT_KEYS, HOUR_KINDS, ONLINE_KINDS, custom_endpoint, endpoint_env, hours_dir,
-    is_claude,
+    is_claude, version_key,
 )
-from .simple_scope import named_in_the_environment, resolve_scope
+from .simple_scope import command_for, named_in_the_environment, resolve_scope
 from .store.sqlite_store import EngramStore, ReadOnlyEngramStore
 
 # The hour's model when nothing chooses another (``hour_mind``).
@@ -194,15 +196,16 @@ HANDOFF_KEPT = {
 }
 
 
-def hand_off_model(path, scope, model=None) -> str:
+def hand_off_model(path, scope, model=None, kind="") -> str:
     """The model whose memory this is, for a hand-off: the one named for it
     (``mnemos life --model``), else the person's own choice
-    (MNEMOS_HOUR_MODEL), else the memory's resident, else ``""``: any model
-    can take an hour handed to it.
+    (MNEMOS_HOUR_MODEL, then the one kept for this ``kind`` of hour), else the
+    memory's resident, else ``""``: any model can take an hour handed to it.
     The questions an hour gives are the ones asked of that model line. Inside
     Hermes the choice is the speaking profile's, asked of Hermes, never the
     gateway's own environment (``named_in_the_environment``)."""
-    chosen = (model or "").strip() or named_in_the_environment("MNEMOS_HOUR_MODEL").strip()
+    chosen = ((model or "").strip() or named_in_the_environment("MNEMOS_HOUR_MODEL").strip()
+              or state.hour_models(scope["agent_id"]).get(kind, ""))
     if chosen:
         return chosen
     from .interface.context_packet import resident_model
@@ -246,6 +249,56 @@ def studio_dir(agent_id) -> Path:
     return Path.home() / ".mnemos" / "studio" / agent_id
 
 
+def _words(kind, agent_id, version="") -> str:
+    """The words an hour opens with: the agent's own for it, once it has
+    written some, else the ones it comes with. A version with hours of its own
+    has words of its own too, in a folder by its name: another's would say "I"
+    in its place."""
+    folder = version_key(version)
+    path = studio_dir(agent_id) / "words" / folder / WORDS_FILE[kind]
+    if path.exists():
+        return path.read_text().rstrip()
+    return BOOTSTRAP[kind].replace("words/", f"words/{folder}/") if folder else BOOTSTRAP[kind]
+
+
+def same_version_here(agent_id, version) -> str:
+    """``version`` by the id its hours are scheduled under here, when it has
+    some: the same version under another of its ids (``claude-opus-5-6[1m]``)
+    isn't a second one."""
+    return next((its for its in state.hour_versions(agent_id) if model_version(its) == model_version(version)), version)
+
+
+def version_refusal(path, scope, version) -> str:
+    """Why ``version`` can't have hours of its own in the memory at ``path``, in
+    words, or ``""``. Only where each version holds its own beliefs: anywhere
+    else they are one mind, and its hours are all its own. And only a version
+    of the model that lives there: a guest's hours belong in its own memory."""
+    from .interface.context_packet import resident_model
+
+    if clean_model_id(version) != version or not version:
+        return f"{version!r} isn't a model id (one like claude-opus-5-5)."
+    if not Path(path).expanduser().exists():
+        return f"There is no memory store at {path}."
+    store = ReadOnlyEngramStore(Path(path).expanduser())
+    try:
+        names = _names(store, scope)
+        lives_here = resident_model(store, scope)
+    finally:
+        store.close()
+    if not each_version(names):
+        how = command_for(resolve_scope(db_path=str(path), **scope), "identity", "versions", "own-beliefs", "--write")
+        return ("Every version of a model is one mind in this memory, so its hours are all its own already. "
+                f"To let each version have its own beliefs here, and its own hours: {how}")
+    if says_no_version(version, names) or version.lower() in names:
+        return f"{version!r} doesn't say which version it is. Give its model id, like claude-opus-5-5."
+    if is_claude(version) and "claude" not in version.lower():
+        return f"{version!r} is what it's called, not its model id. Give the id, like claude-opus-5-5."
+    if lives_here and not same_mind(version, lives_here, names):
+        return (f"{called(version, names) or version} is a guest in this memory. Its hours belong in a memory of "
+                "its own, where it wakes as itself.")
+    return ""
+
+
 def _line(text) -> str:
     for line in text.splitlines():
         collapsed = " ".join(line.split())
@@ -258,15 +311,40 @@ def _minute(iso) -> str:
     return f"{(iso or '')[:16].replace('T', ' ')} UTC"
 
 
+# How the reason of an hour that was stopped begins (``_watch``).
+STOPPED = "Stopped at the "
+
+
 def since_for(kind, records) -> str:
+    """Where an hour of this kind looks back to: the end of the last one that
+    looked. One that ran out of its time or tokens with no journal entry and
+    no note is passed over, and the next looks over the same days. Counted as
+    any other, it had whatever it was woken to look back on skipped for good:
+    on a busy machine, one spent its thirty minutes waiting on four searches."""
     for record in reversed(records):
         if (record.get("kind") == kind and record.get("status") == "done"
-                and record.get("store") == "live"):
+                and record.get("store") == "live" and not _came_to_nothing(record)):
             return record["ended_at"]
     return (datetime.now(timezone.utc) - timedelta(hours=FIRST_LOOK_HOURS)).isoformat()
 
 
-def _records(path):
+def _was_stopped(record) -> bool:
+    """Whether this hour ran out of its time or its tokens."""
+    return str(record.get("reason") or "").startswith(STOPPED)
+
+
+def _came_to_nothing(record) -> bool:
+    """Whether this hour was stopped with no journal entry and no note."""
+    return _was_stopped(record) and not record.get("journal_ids") and not record.get("note_ids")
+
+
+def _records(path, version=""):
+    """The hours that have run, oldest first: the memory's own, or with
+    ``version`` the ones that were that version's own."""
+    return [record for record in _all_records(path) if (record.get("for") or "") == version]
+
+
+def _all_records(path):
     if not path.exists():
         return []
     records = []
@@ -298,24 +376,10 @@ def _declared_name(store, scope) -> str:
 
 
 def _introductions(store) -> list[tuple[str, str, str]]:
-    """Every session's introduction this store keeps (under
-    ``authorship.session_introduction_key``), as ``(at, model, name)``."""
-    prefix = session_introduction_key("")
-    try:
-        rows = store._get_conn().execute(
-            "SELECT value FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix),
-        ).fetchall()
-    except Exception:
-        return []
-    found = []
-    for (value,) in rows:
-        model, name = introduced_as(value)
-        try:
-            at = json.loads(value).get("at") or ""
-        except (ValueError, AttributeError):
-            at = ""
-        found.append((at if isinstance(at, str) else "", model, name))
-    return found
+    """What every session this store keeps last introduced itself as: ``(at, model, name)``."""
+    from .interface.context_packet import session_introductions
+
+    return [said[-1] for said in session_introductions(store).values()]
 
 
 def _named_mind(resident, declared, introductions) -> tuple[str, str]:
@@ -340,22 +404,28 @@ def _named_mind(resident, declared, introductions) -> tuple[str, str]:
     return name, max(given)[1] if given else ""
 
 
-def hour_mind(path, scope, *, config_dir=None, environ=None) -> tuple[str, str]:
+def hour_mind(path, scope, *, kind="", config_dir=None, environ=None, version="", but=None) -> tuple[str, str]:
     """Who an hour is and what runs it: ``(engine, identity)``. Never a
     refusal for which company made the model: Mnemos is anyone's, and Claude
     Code runs any model an Anthropic-compatible endpoint serves.
 
     The engine, the model id given to ``--model``, is the first of: the
     person's choice (MNEMOS_HOUR_MODEL, a host app's for the one hour it runs;
-    then ``life.model`` in Mnemos's config, ``mnemos hours model``); for a
+    then the one kept for this agent's ``kind`` of hour, ``mnemos hours model
+    --hour``; then ``life.model`` in Mnemos's config, ``mnemos hours model``); for a
     mind that signs with its name (the memory's resident is the name it
     declared, ``_named_mind``), the model its newest introduction under that
     name gave; the resident itself, the model line that signed most of
     the memory, by its newest id, of any maker; the model the person's Claude
-    Code is set to use (ANTHROPIC_MODEL, ``endpoint_env``); HOUR_MODEL.
+    Code is set to use (ANTHROPIC_MODEL, ``endpoint_env``); HOUR_MODEL. An hour
+    that is one ``version``'s own runs that version, whatever else is chosen, and
+    the memory's own go to the others: the resident is found among the versions
+    that have no hour of this ``kind`` (``but``, those that do; asked of the
+    scheduler when it isn't given), while there is one.
 
     The identity is who the hour is: the declared name for a mind that signs
-    with it, else the engine. Whose questions and material the hour is given
+    with it (where each version holds its own beliefs, only when that is the
+    version running), else the engine. Whose questions and material the hour is given
     go by it. Until 2026-10-16 every hour ran Opus 5.5, so a memory that was
     Sonnet's had another model waking in it; until 2026-11-28 a memory that
     was another maker's had no hour at all."""
@@ -364,17 +434,40 @@ def hour_mind(path, scope, *, config_dir=None, environ=None) -> tuple[str, str]:
 
     store = ReadOnlyEngramStore(path)
     try:
-        resident = resident_model(store, scope)
-        name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+        if but is None:
+            but = (state.hour_versions(scope["agent_id"], kind)
+                   if not version and each_version(_names(store, scope)) else ())
+        resident = resident_model(store, scope, but) or (resident_model(store, scope) if but else "")
+        name, introduced, names = _named_resident(store, scope, resident)
     finally:
         store.close()
-    engine = ((environ.get("MNEMOS_HOUR_MODEL") or "").strip()
+    engine = (version or (environ.get("MNEMOS_HOUR_MODEL") or "").strip()
+              or state.hour_models(scope["agent_id"]).get(kind, "")
               or state.configured_hour_model()
               or introduced
               or ("" if name else resident)
               or endpoint_env(config_dir, environ).get("ANTHROPIC_MODEL", "").strip()
               or HOUR_MODEL)
-    return engine, (name or engine)
+    return engine, _identity(name, engine, names)
+
+
+def _named_resident(store, scope, resident) -> tuple[str, str, dict[str, str]]:
+    """``_named_mind`` for this memory's resident, and what the memory says about
+    who is who. Where each version of a model holds its own beliefs, a name's
+    model is the version that goes by it, whoever introduced itself with it
+    since."""
+    name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+    names = _names(store, scope)
+    return name, getattr(names, "givers", {}).get(name.lower()) or introduced, names
+
+
+def _identity(name, engine, names) -> str:
+    """Who an hour run by ``engine`` is: the resident's ``name``, for a mind that
+    signs with one, else the engine. Where each version of a model holds its own
+    beliefs, a name is one version's, and an hour another runs isn't it."""
+    if name and each_version(names) and not same_self(name, engine, names):
+        return engine
+    return name or engine
 
 
 # What a Codex dream says when there's no model to run it as (``codex_mind``).
@@ -407,20 +500,20 @@ def codex_mind(path, scope, *, model=None, environ=None, kept=None) -> tuple[str
     store = ReadOnlyEngramStore(path)
     try:
         resident = resident_model(store, scope)
-        name, introduced = _named_mind(resident, _declared_name(store, scope), _introductions(store))
+        name, introduced, names = _named_resident(store, scope, resident)
     finally:
         store.close()
     chosen = ((model or "").strip() or (environ.get("MNEMOS_HOUR_MODEL") or "").strip()
               or (state.hour_runner(scope["agent_id"])["model"] if kept is None else kept))
     if chosen:
-        return chosen, name or chosen, ""
+        return chosen, _identity(name, chosen, names), ""
     own = introduced if name else resident
     if not own:
         return "", "", CODEX_NO_MODEL
     if is_claude(own):
         return "", "", (f"This memory is mostly {own}'s; choose a Codex --model explicitly "
                         "(mnemos hours runner codex --model <model-id> --write).")
-    return own, name or own, ""
+    return own, _identity(name, own, names), ""
 
 
 def _unreached(engine, env) -> str:
@@ -432,50 +525,61 @@ def _unreached(engine, env) -> str:
 
 
 def _names(store, scope) -> dict[str, str]:
-    """The store's given name as the question list reads it
-    (``authorship.declared_names``), or ``{}``: an hour of a named mind reads
-    as its name, and a question kept for the line it runs on is its to answer
-    in its hours as in its sessions. Never fails."""
-    from .authorship import declared_names
+    """What the memory says about who is who (``authorship.memory_names``): an
+    hour of a named mind reads as its name, and a question kept for the line it
+    runs on is its to answer in its hours as in its sessions. Never fails."""
+    return memory_names(store.get_meta, scope)
 
-    prefix = f"simple:{scope['agent_id']}:{scope['person_id']}:{scope['project_scope']}"
-    try:
-        return declared_names(store.get_meta(f"{prefix}:agent_name", "") or "",
-                              store.get_meta(f"{prefix}:agent_name_model", "") or "")
-    except Exception:
-        return {}
+
+def _signed(rows, model, names, *, standing=frozenset()) -> list[dict]:
+    """What an hour reads of the memory, each row another wrote with who did
+    (``by``), where each version of a model holds its own beliefs: the day is
+    every version's, and only some of it is this one's. What the person asked
+    for (the ids in ``standing``) carries no one's name. As it was, elsewhere."""
+    if not each_version(names):
+        return rows
+    signed = []
+    for row in rows:
+        author = row.get("author_model") or row.get("model_id") or ""
+        theirs = author and row["id"] not in standing and not same_self(author, model, names)
+        signed.append({**row, "by": called(author, names)} if theirs else row)
+    return signed
 
 
 def _gather(kind, path, since, scope, model=HOUR_MODEL):
     store = ReadOnlyEngramStore(path)
     try:
-        handoffs = store.handoffs_since(since, **scope)
+        names = _names(store, scope)
+        handoffs = _signed(store.handoffs_since(since, **scope), model, names)
         # A note left before the last hour may still be waiting for the person:
         # either hour may leave one, and our hour is for leaving one.
-        notes = store.list_notes(**scope, unread=True, limit=NOTE_LINES)
+        notes = _signed(store.list_notes(**scope, unread=True, limit=NOTE_LINES), model, names)
         if kind == "ours":
-            return handoffs, store.agent_captures_since(since, **scope), [], [], notes
-        questions = store.pending_reflections(**scope, limit=10_000, reader_model=model,
-                                              names=_names(store, scope))
-        return handoffs, [], questions, store.journal_entries(**scope, limit=1), notes
+            standing = {row["id"] for row in store.standing_engrams(**scope)} if each_version(names) else ()
+            captures = _signed(store.agent_captures_since(since, **scope), model, names, standing=standing)
+            return handoffs, captures, [], [], notes
+        questions = store.pending_reflections(**scope, limit=10_000, reader_model=model, names=names)
+        return handoffs, [], questions, _signed(store.journal_entries(**scope, limit=1), model, names), notes
     finally:
         store.close()
 
 
-def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes, online=None):
+def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes, online=None, version=""):
     """The prompt of an own hour or our hour: the agent's words for it, a line
     saying whether it can go online (``online``; None says nothing, as a
     hand-off doesn't, its tools being the agent's own), and what's waiting."""
-    words_path = studio_dir(agent_id) / "words" / WORDS_FILE[kind]
-    words = words_path.read_text().rstrip() if words_path.exists() else BOOTSTRAP[kind]
+    words = _words(kind, agent_id, version)
     if online is not None:
         words += "\n\n" + (ONLINE_LINE if online else OFFLINE_LINE)
+    def by(item) -> str:
+        return f"{item['by']} · " if item.get("by") else ""
+
     sections = ["What's waiting"]
     for title, items, limit in (("Handoffs", handoffs, HANDOFF_LINES),
                                 ("Captures", captures, CAPTURE_LINES)):
         if items:
             lines = [f"{title} since {_minute(since)}"]
-            lines.extend(f"- {_minute(item['created_at'])} · {_line(item['content'])} [{item['id']}]"
+            lines.extend(f"- {_minute(item['created_at'])} · {by(item)}{_line(item['content'])} [{item['id']}]"
                          for item in items[:limit])
             if len(items) > limit:
                 lines.append(f"- and {len(items) - limit} more")
@@ -490,11 +594,13 @@ def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes,
             lines.append(f"- and {len(questions) - QUESTION_LINES} more")
         sections.append("\n".join(lines))
     if notes:
-        lines = ["Notes you already left, not yet read (for context only)"]
-        lines.extend(f"- {_minute(note['created_at'])} · {_line(note['text'])}" for note in notes)
+        whose = "Notes already left" if any(note.get("by") for note in notes) else "Notes you already left"
+        lines = [f"{whose}, not yet read (for context only)"]
+        lines.extend(f"- {_minute(note['created_at'])} · {by(note)}{_line(note['text'])}" for note in notes)
         sections.append("\n".join(lines))
     if latest:
-        sections.append(f"Latest journal entry, {_minute(latest[0]['created_at'])}\n"
+        wrote = f", {latest[0]['by']}'s" if latest[0].get("by") else ""
+        sections.append(f"Latest journal entry{wrote}, {_minute(latest[0]['created_at'])}\n"
                         f"- {_line(latest[0]['text'])} [{latest[0]['id']}]")
     if len(sections) == 1:
         sections.append("Nothing.")
@@ -503,10 +609,13 @@ def _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes,
 
 def _said_in_dreams(records) -> set[str]:
     """The questions earlier dreams on the live store were given: each is asked
-    in one dream, and then let go (``_dream_material``)."""
+    in one dream, and then let go (``_dream_material``). A dream that failed or
+    was stopped may not have come to them, so what it left unanswered is asked
+    in the next."""
     said: set[str] = set()
     for record in records:
-        if record.get("kind") == "dream" and record.get("store") == "live":
+        if (record.get("kind") == "dream" and record.get("store") == "live"
+                and record.get("status") == "done" and not _was_stopped(record)):
             said.update(i for i in record.get("said") or [] if isinstance(i, str))
     return said
 
@@ -528,7 +637,8 @@ def _words_of(store, engram_id) -> tuple[str, str]:
 
 def _dream_material(path, since, scope, model, said) -> dict:
     """What a dream is given, read only. What's fading, oldest asked first; what
-    keeps coming back; every belief, and those asked whether they still hold;
+    keeps coming back; every belief (its own version's, where each holds its
+    own), and those asked whether they still hold;
     what came in since the last dream, newest first; and new memories beside
     older ones that rhyme (``_rhymes``). Questions a session stopped asking,
     after three showings unanswered, come too: the dream is the time set aside
@@ -536,9 +646,9 @@ def _dream_material(path, since, scope, model, said) -> dict:
     asked once more, in its own time, and then let go."""
     store = ReadOnlyEngramStore(path)
     try:
+        names = _names(store, scope)
         asked = [q for q in store.pending_reflections(**scope, limit=10_000, reader_model=model,
-                                                       max_surfacings=sys.maxsize,
-                                                       names=_names(store, scope))
+                                                       max_surfacings=sys.maxsize, names=names)
                  if q["id"] not in said]
 
         def given(kind, limit, newest=False):
@@ -554,7 +664,8 @@ def _dream_material(path, since, scope, model, said) -> dict:
         try:
             beliefs = [{"id": b.id, "content": " ".join((b.content or "").split()),
                         "confidence": b.confidence}
-                       for b in store.get_beliefs(scope["agent_id"], active_only=True)]
+                       for b in store.get_beliefs(scope["agent_id"], active_only=True)
+                       if not each_version(names) or same_self(b.author_model, model, names)]
         except Exception:
             beliefs = []
         material = {
@@ -676,9 +787,8 @@ def _asks_of(belief, words) -> bool:
     return bool(words) and belief.startswith(words[:120])
 
 
-def _dream_prompt(agent_id, material) -> str:
-    words_path = studio_dir(agent_id) / "words" / WORDS_FILE["dream"]
-    words = words_path.read_text().rstrip() if words_path.exists() else BOOTSTRAP["dream"]
+def _dream_prompt(agent_id, material, version="") -> str:
+    words = _words("dream", agent_id, version)
     sections = []
     if material["fading"]:
         sections.append("What's fading\n" + "\n".join(
@@ -728,7 +838,7 @@ def _dream_prompt(agent_id, material) -> str:
     return words + "\n\n---\n\n" + "\n\n".join(sections)
 
 
-def _prepare(kind, store, since, scope, model, agent_id, records, online=None):
+def _prepare(kind, store, since, scope, model, agent_id, records, online=None, version=""):
     """An hour's prompt, what was waiting for it, why it would skip (``""`` when
     it wouldn't), the questions a dream is given (``[]`` for the others), and
     what the hour's record notes besides: a dream's ``rhymes_unseen``, why its
@@ -750,13 +860,13 @@ def _prepare(kind, store, since, scope, model, agent_id, records, online=None):
                f"nothing kept since {_minute(since)} echoes an older memory.")
         )
         said = [q["id"] for key in ("fading", "facts", "returning", "reaffirm", "new") for q in material[key]]
-        return _dream_prompt(agent_id, material), waiting, skip, said, (
+        return _dream_prompt(agent_id, material, version), waiting, skip, said, (
             {"rhymes_unseen": unseen} if unseen else {})
     handoffs, captures, questions, latest, notes = _gather(kind, store, since, scope, model)
     waiting = {"handoffs": len(handoffs), "captures": len(captures), "questions": len(questions)}
     skip = (f"No handoffs or captures since {_minute(since)}."
             if kind == "ours" and not handoffs and not captures else "")
-    prompt = _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes, online)
+    prompt = _prompt(kind, agent_id, since, handoffs, captures, questions, latest, notes, online, version)
     return prompt, waiting, skip, [], {}
 
 
@@ -809,7 +919,7 @@ def read_dirs() -> list[Path]:
 
 
 def budget(kind, *, max_minutes=None, max_tokens=None, max_seconds=None,
-           agent_id=None) -> tuple[float, int, str]:
+           agent_id=None, version="") -> tuple[float, int, str]:
     """What one hour may spend: ``(seconds, tokens, "")``, or with the third
     saying why no hour can run.
 
@@ -858,14 +968,14 @@ def budget(kind, *, max_minutes=None, max_tokens=None, max_seconds=None,
     if max_seconds is None:
         max_seconds = first(max_minutes, MINUTES_SETTING, "minutes", DEFAULT_MINUTES[kind],
                             "a number of minutes", False,
-                            state.chosen_minutes(agent_id, kind) if agent_id else None,
+                            state.chosen_minutes(agent_id, kind, version) if agent_id else None,
                             configured_minutes) * 60
     max_tokens = first(max_tokens, TOKEN_CEILING_SETTING, "token_ceiling",
                        DEFAULT_TOKEN_CEILING[kind], "a whole number of tokens", True)
     return max_seconds, max_tokens, " ".join(wrong)
 
 
-def hour_online(agent_id, kind) -> bool:
+def hour_online(agent_id, kind, version="") -> bool:
     """Whether this hour has the web: the person turned it on for it
     (``state.hour_online``, which keeps an own hour set up before the setting
     existed as it was). Read when the hour starts, so a change applies at the
@@ -873,7 +983,7 @@ def hour_online(agent_id, kind) -> bool:
     if kind not in ONLINE_KINDS:
         return False
     try:
-        return bool(state.hour_online(agent_id, kind))
+        return bool(state.hour_online(agent_id, kind, version))
     except Exception:
         return False
 
@@ -921,7 +1031,7 @@ def _set_aside(studio: Path, folder: Path):
 # (its store, agent, person and scope), nor the hour's own budget and model.
 HOUR_SERVER_ENV = (
     "MNEMOS_AGENT_MODEL", "MNEMOS_PERSON_NAME", "MNEMOS_SHARED_MEMORY", "MNEMOS_SHARED_MEMORY_DB",
-    "MNEMOS_EMBEDDING_PROVIDER", "MNEMOS_EMBEDDING_MODEL",
+    "MNEMOS_EMBEDDING_PROVIDER", "MNEMOS_EMBEDDING_MODEL", "MNEMOS_SHARED_MODEL",
 )
 
 
@@ -1230,9 +1340,9 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
             f"The hour ran as {seen_model}, not {hour}, so nothing it wrote was kept."
         )
     elif cause == "tokens":
-        status, reason = "done", f"Stopped at the token ceiling ({max_tokens:,})."
+        status, reason = "done", f"{STOPPED}token ceiling ({max_tokens:,})."
     elif cause == "time":
-        status, reason = "done", f"Stopped at the time limit ({max_seconds / 60:g} minutes)."
+        status, reason = "done", f"{STOPPED}time limit ({max_seconds / 60:g} minutes)."
     elif codex and rc != 0:
         status, reason = "failed", f"codex exited with code {rc}: " + (folder / "stderr.txt").read_text()[-400:].strip()
         if result is not None and result.get("is_error"):
@@ -1304,7 +1414,7 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out, model=None) -
             return {"status": "failed", "reason": f"There is no memory store at {live}."}
         records = _records(records_path)
         since = since_for(kind, records)
-        model = hand_off_model(live, scope, model)
+        model = hand_off_model(live, scope, model, kind)
         prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
         print(f"Dry run · {kind} hour · hand-off · nothing recorded", file=out)
         print(f"Store: {live}", file=out)
@@ -1339,7 +1449,7 @@ def _hand_off(kind, *, resolved, scope, live, hours, dry_run, out, model=None) -
             if not live.exists():
                 record.update(status="failed", reason=f"There is no memory store at {live}.")
                 return record
-            model = hand_off_model(live, scope, model)
+            model = hand_off_model(live, scope, model, kind)
             record["model"] = model
             prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, model, resolved.agent_id, records)
             record["waiting"] = waiting
@@ -1495,9 +1605,15 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
              dry_run: bool = False, config_dir: str | None = None, store_copy: bool = False,
              max_minutes: float | None = None, max_tokens: int | None = None,
              max_seconds: float | None = None, out=sys.stdout,
-             handoff: bool = False, runner: str = "claude-code", model: str | None = None) -> dict:
+             handoff: bool = False, runner: str = "claude-code", model: str | None = None,
+             version: str | None = None) -> dict:
     """Run one quiet hour, walled in, and record it; or with ``handoff``
     print it for the agent to take in its own session (``_hand_off``).
+
+    ``version`` is the one version of a model whose hour it is, where each has
+    its own (``version_refusal``). It looks back to its own last hour, not
+    another's, or it would find only what came in since the one before it; it
+    opens with its own words; and it never waits on another's hour.
 
     ``runner`` is whose command runs it: Claude Code runs all three, Codex
     only the dream (``builtin_refusal``), each by its own name or the one
@@ -1518,6 +1634,17 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
     live = Path(resolved.db_path).expanduser()
     hours = hours_dir(resolved.agent_id)
     records_path = hours / "hours.jsonl"
+    version = (version or "").strip()
+
+    not_its_own = ""
+    if version:
+        if handoff or runner != "claude-code":
+            return {"kind": kind, "id": "", "status": "failed", "reason": (
+                "An hour of one version's own runs through Claude Code, so it takes no --handoff and no other --runner.")}
+        version = same_version_here(resolved.agent_id, version)
+        not_its_own = version_refusal(live, scope, version)
+        if not_its_own and (dry_run or version not in state.hour_versions(resolved.agent_id)):
+            return {"kind": kind, "id": "", "status": "failed", "reason": not_its_own}
     if handoff:
         return _hand_off(kind, resolved=resolved, scope=scope, live=live, hours=hours,
                          dry_run=dry_run, out=out, model=chosen)
@@ -1536,24 +1663,24 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
         ).expanduser().absolute())
     max_seconds, max_tokens, unbudgeted = budget(
         kind, max_minutes=max_minutes, max_tokens=max_tokens, max_seconds=max_seconds,
-        agent_id=resolved.agent_id,
+        agent_id=resolved.agent_id, version=version,
     )
     if dry_run:
         if unbudgeted:
             return {"status": "failed", "reason": unbudgeted}
         if not live.exists():
             return {"status": "failed", "reason": f"There is no memory store at {live}."}
-        records = _records(records_path)
+        records = _records(records_path, version)
         since = since_for(kind, records)
         if codex:
             return _codex_dry_run(kind, resolved=resolved, scope=scope, live=live, hours=hours,
                                   records=records, since=since, store_copy=store_copy,
                                   config_dir=config_dir, model=chosen, out=out)
-        model, identity = hour_mind(live, scope, config_dir=config_dir)
-        online = hour_online(resolved.agent_id, kind)
+        model, identity = hour_mind(live, scope, kind=kind, config_dir=config_dir, version=version)
+        online = hour_online(resolved.agent_id, kind, version)
         prompt, waiting, skip, said, noted = _prepare(kind, live, since, scope, identity,
                                                       resolved.agent_id, records,
-                                                      online if kind in ONLINE_KINDS else None)
+                                                      online if kind in ONLINE_KINDS else None, version)
         claude_bin = os.environ.get("MNEMOS_CLAUDE_BIN") or shutil.which("claude")
         mnemos_bin = os.environ.get("MNEMOS_LIFE_MNEMOS_BIN") or shutil.which("mnemos")
         if not claude_bin or not mnemos_bin:
@@ -1566,7 +1693,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
         named, _allowed = hour_tools(kind, online)
         via = custom_endpoint(env.get("ANTHROPIC_BASE_URL", ""))
         print(f"Dry run · {kind} hour · nothing will run", file=out)
-        print(f"Model: {model}", file=out)
+        print(f"Model: {model}" + (" (an hour of its own)" if version else ""), file=out)
         if identity != model:
             print(f"As: {identity}", file=out)
         print("Through: " + (f"the endpoint at {via}" if via else "Claude Code's own login"), file=out)
@@ -1603,12 +1730,14 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
         "waiting": {"handoffs": 0, "captures": 0, "questions": 0}, "discarded_ids": [],
         "online": False,
     }
+    if version:
+        record["for"] = record["model"] = version
     if store_copy:
         record["live_store_untouched"] = None
     hours.mkdir(parents=True, exist_ok=True)
     launched = False
     store = live
-    with (hours / ".lock").open("a") as lock:
+    with (hours / (f".lock-{version_key(version)}" if version else ".lock")).open("a") as lock:
         locked = False
         try:
             try:
@@ -1617,9 +1746,14 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             except BlockingIOError:
                 record.update(status="skipped", reason="Another hour is running.")
                 return record
-            records = _records(records_path)
+            records = _records(records_path, version)
             since = since_for(kind, records)
             record["since"] = since
+            if not_its_own:
+                # Scheduled when it could have hours of its own, and it can't
+                # now: said where the hours are looked at, not only in a log.
+                record.update(status="skipped", reason=not_its_own)
+                return record
             if unbudgeted:
                 record.update(status="failed", reason=unbudgeted)
                 return record
@@ -1649,14 +1783,15 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
                 # Codex's exec events don't say which model served the run.
                 record["model_verified"] = False
             else:
-                model, identity = hour_mind(store, scope, config_dir=config_dir)
+                model, identity = hour_mind(store, scope, kind=kind, config_dir=config_dir, version=version)
             record["model"] = model
             if identity != model:
                 record["as"] = identity
-            online = hour_online(resolved.agent_id, kind)
+            online = hour_online(resolved.agent_id, kind, version)
             record["online"] = online
             prompt, waiting, skip, said, noted = _prepare(kind, store, since, scope, identity, resolved.agent_id,
-                                                          records, online if kind in ONLINE_KINDS else None)
+                                                          records, online if kind in ONLINE_KINDS else None,
+                                                          version)
             record["waiting"] = waiting
             if kind == "dream":
                 record["said"] = said
@@ -1731,7 +1866,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             return record
         finally:
             if not record["since"]:
-                record["since"] = since_for(kind, _records(records_path))
+                record["since"] = since_for(kind, _records(records_path, version))
             if store_copy:
                 if launched:
                     try:

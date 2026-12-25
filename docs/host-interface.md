@@ -189,7 +189,7 @@ page's own code, with its limits and its sentences.
 | command | request | result |
 |---|---|---|
 | `correct` | `memory_id`, `text` | `{"id": <new>, "replaces": <old>, "corrected": <time>}` |
-| `forget` | `memory_id` | `{"id", "state": "archived", "forgotten": <time>}` |
+| `forget` | `memory_id` | `{"id", "state": "archived", "forgotten": <time>}`; `"retired"` for a belief whose version is gone, or that is no one version's |
 | `reply` | `note_id`, `text` | the stored reply, as a `notes` item |
 | `note` | `text` | the stored note, as a `notes` item |
 | `read` | `note_ids`: a list of the agent's notes, 1 to 200 | the ids this marked read (one already read keeps its time) |
@@ -278,5 +278,7 @@ Without the flags, everything is as it was.
   hours on installs a job on their machine; letting a memory go is asked twice.
 - **Read pictures from the paths given**, and only those.
 - **Keep the process for as long as it shows the notebook**, and close stdin to
-  end it. The meaning model loads once, in the background, as it starts; a
-  search waits for it, nothing else does.
+  end it. The meaning model is made ready in the background as it starts (the
+  one copy the person's sessions share); a search waits for it, nothing else
+  does. On a machine too busy to load it in half a minute, searches go by words
+  until it has.

@@ -167,6 +167,8 @@
 .held{margin-top:var(--s3);max-width:120px;height:2px;position:relative;border-radius:1px;background:var(--hair-2)}
 .held i{position:absolute;left:0;top:0;height:2px;border-radius:1px;background:var(--ink-3)}
 .belief .sign{margin-top:var(--s2);color:var(--ink-3);font:400 var(--t-micro)/16px var(--sans);letter-spacing:0}
+.belief .beside{margin-top:var(--s3);max-width:60ch}
+.belief .beside p{margin-top:2px;font:400 var(--t-body)/20px var(--sans);letter-spacing:-.006em;color:var(--ink-2)}
 .belief .rows{margin-top:var(--s3)}
 
 /* questions: their kinds, counted */

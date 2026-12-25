@@ -94,8 +94,8 @@ class _Answerer:
 def server_start(monkeypatch):
     """run_server without serving: the cue's answerer, the stdio loop and the
     signal handlers are recorded instead of started, and every global it sets
-    is put back."""
-    seen: dict = {"answerers": [], "handlers": {}, "served": 0}
+    is put back. What a test puts at ``serving`` runs in place of the loop."""
+    seen: dict = {"answerers": [], "handlers": {}, "served": 0, "last_resort": 0, "serving": lambda: None}
 
     def start_cue_answerer():
         seen["answerers"].append(_Answerer())
@@ -103,8 +103,13 @@ def server_start(monkeypatch):
 
     def run(*args, **kwargs):
         seen["served"] += 1
+        seen["serving"]()
+
+    def last_resort():
+        seen["last_resort"] += 1  # the real one would end the suite's own process
 
     monkeypatch.setattr(simple_mcp, "start_cue_answerer", start_cue_answerer)
+    monkeypatch.setattr(simple_mcp, "_last_resort", last_resort)
     monkeypatch.setattr(mcp_server.mcp, "run", run)
     monkeypatch.setattr(signal, "signal", lambda signum, handler: seen["handlers"].__setitem__(signum, handler))
     for name in ("_store", "_encoder", "_embedding_index", "_shared_pool", "_llm_client", "_config"):
@@ -200,19 +205,25 @@ def test_no_simple_tool_waits_on_advanced_setup(runtime_on):
 
 
 def test_run_server_starts_the_cue_answerer_and_shuts_down_as_simple_mode_does(server_start, tmp_path):
-    mcp_server.run_server(db_path=str(tmp_path / "memory.db"), **SCOPE)
+    opened = []
+
+    def told_to_stop():
+        runtime = simple_mcp._get_runtime()
+        runtime.capture(STANDING)
+        store, index, pool = mcp_server._store, mcp_server._embedding_index, mcp_server._shared_pool
+        assert runtime._store is not None and store._conn is not None and pool._store._conn is not None
+        assert server_start["last_resort"] == 0, "a server nobody told to stop"
+        opened.extend([runtime, store, index, pool])
+        server_start["handlers"][signal.SIGTERM](signal.SIGTERM, None)
+
+    server_start["serving"] = told_to_stop
+    with pytest.raises(SystemExit):
+        mcp_server.run_server(db_path=str(tmp_path / "memory.db"), **SCOPE)
 
     assert len(server_start["answerers"]) == 1, "the prompt hook's answerer never started"
     assert server_start["served"] == 1
-
-    runtime = simple_mcp._get_runtime()
-    runtime.capture(STANDING)
-    store, index, pool = mcp_server._store, mcp_server._embedding_index, mcp_server._shared_pool
-    assert runtime._store is not None and store._conn is not None and pool._store._conn is not None
-
-    with pytest.raises(SystemExit):
-        server_start["handlers"][signal.SIGTERM](signal.SIGTERM, None)
-
+    assert server_start["last_resort"] == 1, "nothing ends it when it can't close"
+    runtime, store, index, pool = opened
     assert server_start["answerers"][0].stopped == 1, "the answerer was left running"
     assert runtime._store is None, "the simple runtime was left open"
     assert store._conn is None, "the advanced store was left open"

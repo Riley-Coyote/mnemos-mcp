@@ -39,13 +39,15 @@ words, with its date and its id. Or nothing, which is the usual answer.
   none, it spoke another protocol, or no server can open a socket under a
   path that long), those it answered with nothing (silences), and those it
   could not answer (failures), by kind: ``timeout``, ``busy`` or
-  ``error (<Name>)``, with the times of the last ``FAILURE_TIMES_KEPT`` of
+  ``error (<Name>)``, and with the judge on, whatever kept the session's
+  server from having it judged (the same reasons), with the times of the last ``FAILURE_TIMES_KEPT`` of
   each. The watchdog reads them (``offered_summary``), and the health card
   names the kind that dominates and what fixes it.
-- **Fast, with meaning.** The session's own Mnemos server keeps the embedding
-  model warm (``CueAnswerer``) and answers on a unix socket named for the
-  Claude Code process that spawned it. The hook finds it by ``CLAUDE_PID``,
-  which Claude Code gives every hook, and which ``/clear`` does not change
+- **Fast, with meaning.** The session's own Mnemos server has the embedding
+  model ready (``CueAnswerer``; the machine's one copy,
+  ``mnemos.shared_model``) and answers on a unix socket named for the Claude
+  Code process that spawned it. The hook finds it by ``CLAUDE_PID``, which
+  Claude Code gives every hook, and which ``/clear`` does not change
   (``/clear`` gives the session a new id, and keeps its MCP servers running
   with the old one). Until the session's own answerer is up (its model takes
   seconds to load, so a first message always came before it), the hook asks
@@ -76,7 +78,9 @@ words, with its date and its id. Or nothing, which is the usual answer.
   shows at most ``CUE_LINES`` of those Jev scores at
   least ``CUE_JUDGE_THRESHOLD``, the likeliest first. On a timeout or an error
   it shows nothing, and so it does without an answerer that judged: quiet beats
-  noisy. The answerer counts every outcome for the health card, and keeps the
+  noisy. Either is a failure, counted under what happened: ``judge timeout`` and
+  ``judge error`` are Jev's own, and an answerer that took so long to find the
+  lines that Jev couldn't be asked is a ``timeout`` like any other. The answerer counts every outcome for the health card, and keeps the
   outcomes of the last ``JUDGE_CALLS_KEPT`` calls (when, and answered, timed
   out or failed; nothing else) in one row of the store (``JUDGE_CALLS_KEY``),
   so that repeated failures are seen from every session and by
@@ -167,6 +171,9 @@ HOOK_BUDGET = 0.7
 HOOK_MARGIN = 0.05
 CONNECT_SECONDS = 0.05
 ANSWER_MARGIN = 0.1
+# Who this session is, for saying whose a memory is, may take until this long
+# before the deadline (``_aside``); past it, every signed line says who.
+READER_MARGIN = 0.05
 ANSWER_SECONDS = 0.35
 
 # How long each of the cue's own reads of the memories (the hook's, the
@@ -200,6 +207,13 @@ NO_ANSWERER = "no answerer"
 WARMING = "warming"
 ANOTHER_PROTOCOL = "another protocol"
 SOCKET_TOO_LONG = "socket path too long"
+# With the judge on, those same reasons are failures: nothing shows without an
+# answerer that judged. Until 2026-12-24 every one of them was counted as
+# UNSAID, whatever it was, and the check-up told the person to restart the
+# session; asked again in the hook's own window, all 27 of the misses on the
+# maintainer's machine were timeouts. What was counted so says no reason, and
+# reads as NOT_NAMED (``offered_summary``).
+UNSAID = "no answerer judged"
 # Who answered, in an offer, when it wasn't the session's own answerer: its
 # own was not up yet, and another session's for the same memories was.
 ANOTHER_SESSION = "another session"
@@ -217,10 +231,12 @@ CUE_JUDGE_THRESHOLD = 0.8
 # allows (there is no answering from words then), less this slack for what it
 # does after; the answerer gives Jev at most ``jev.TIMEOUT`` of what the hook
 # said it would wait, less this same slack for its reply. With less than
-# ``JUDGE_MIN_SECONDS`` left, Jev isn't asked at all, and that counts as a
-# timeout: the fastest of 148 calls in the live check took 126 ms.
+# ``JUDGE_MIN_SECONDS`` left, Jev isn't asked at all (the fastest of 148 calls
+# in the live check took 126 ms): the answerer says NO_TIME, and the hook counts
+# a timeout, the answerer's own and not Jev's.
 JUDGE_MARGIN = 0.03
 JUDGE_MIN_SECONDS = 0.1
+NO_TIME = "no-time"
 # The payload Claude Code sends on stdin, at most.
 PAYLOAD_BYTES = 1_048_576
 
@@ -607,7 +623,7 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
     didn't look at, which are none of those. A file written before messages
     were counted gives its offers only; one written before failures were
     counted by kind gives its newest under its reason and the rest as ``not
-    named``."""
+    named``, as does one that counted them all as UNSAID."""
     summary: dict[str, Any] = {
         "sessions": 0, "messages": 0, "offers": 0, "offered": 0, "silences": 0,
         "failures": 0, "last_failure": None, "answered_by": {}, "by_via": {},
@@ -659,6 +675,7 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
         if unnamed > 0 and not kinds and isinstance(data.get("last_failure"), str) and data["last_failure"]:
             kinds[data["last_failure"]] = 1  # the newest one's reason is known
             unnamed -= 1
+        unnamed += kinds.pop(UNSAID, 0)
         if unnamed > 0:
             kinds[NOT_NAMED] = kinds.get(NOT_NAMED, 0) + unnamed
         for kind, count in kinds.items():
@@ -666,7 +683,8 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
         for reason, count in _counts_of(data.get("words_because")).items():
             summary["words_because"][reason] = summary["words_because"].get(reason, 0) + count
         if failures and isinstance(data.get("last_failure"), str) and changed >= newest_failure:
-            newest_failure, summary["last_failure"] = changed, data["last_failure"]
+            last = data["last_failure"]
+            newest_failure, summary["last_failure"] = changed, NOT_NAMED if last == UNSAID else last
     return summary
 
 
@@ -722,10 +740,11 @@ def local_day(moment: Any) -> str:
 
 def format_block(lines: Iterable[Mapping[str, Any]]) -> str:
     """The block the hook prints for the model: a heading and one line per
-    memory, or ``""``."""
+    memory, or ``""``. A line with ``by`` says who wrote it (``_signed``)."""
     rows = []
     for line in lines:
         mark = ", lesson" if line.get("lesson") else ""
+        mark += f", by {line['by']}" if line.get("by") else ""
         rows.append(f"- {line['date']}{mark}: {line['text']} ({line['id']})")
     return "\n".join([HEADING, *rows]) if rows else ""
 
@@ -991,7 +1010,7 @@ def hook_in_use(*, days: float = RUN_DAYS) -> bool:
 
 
 class CueAnswerer:
-    """Keeps the embedding model warm and answers cue queries on a unix socket.
+    """Has the embedding model ready and answers cue queries on a unix socket.
 
     Started by the MCP server in either mode (``run_simple_server``,
     ``run_server``), in a background thread. Where the prompt hook is in use
@@ -1002,10 +1021,10 @@ class CueAnswerer:
     is there it asks another session's answerer for the same memories, or
     answers from words. Each answer marks the socket's time, so that hook asks
     the answerer that answered last, the likeliest to be awake. Where the hook
-    isn't in use, loading the model would cost every session several hundred
-    megabytes for nothing, so the socket opens at once and the model loads
-    when the first cue asks; that cue, and any before the model is ready, are
-    told to answer from words.
+    isn't in use, loading the model would cost several hundred megabytes for
+    nothing, so the socket opens at once and the model loads when the first cue
+    asks; that cue, and any before the model is ready, are told to answer from
+    words.
 
     Queries run on the answerer's own read-only connections to the store and
     its index, one at a time, and change nothing. A store locked through a
@@ -1061,10 +1080,11 @@ class CueAnswerer:
         self._keeping = threading.Lock()
         self._judged: dict[str, Any] = {
             # Messages the hook asked to have judged; those with nothing to
-            # judge (no call); calls made; calls that answered; lines shown;
-            # answered calls that showed nothing; timeouts; errors (a missing
-            # key or an unusable answer among them), the last one's kind.
-            "messages": 0, "no_candidates": 0, "calls": 0, "answered": 0,
+            # judge (no call); those whose lines were found too late to ask (no
+            # call); calls made; calls that answered; lines shown; answered
+            # calls that showed nothing; timeouts; errors (a missing key or an
+            # unusable answer among them), the last one's kind.
+            "messages": 0, "no_candidates": 0, "no_time": 0, "calls": 0, "answered": 0,
             "shown": 0, "none_shown": 0, "timeouts": 0, "errors": 0,
             "last_failure": None,
         }
@@ -1138,8 +1158,8 @@ class CueAnswerer:
         threading.Thread(target=warm, name="mnemos-cue-warm", daemon=True).start()
 
     def _warm(self) -> bool:
-        """Load the embedding model. False when there is no meaning to offer:
-        no backend, or a model that cannot load."""
+        """Have the embedding model ready. False when there is no meaning to
+        offer: no backend, or a model that cannot load."""
         if self._index_factory is not None:
             index = self._index_factory(self.db_path)
         else:
@@ -1148,9 +1168,14 @@ class CueAnswerer:
             index = EmbeddingIndex(db_path=self.db_path, read_only=True)
         if not getattr(index, "available", False):
             return False
-        if not index.verify():
-            log.info("The cue answers from words alone: %s", index.unavailable_reason)
-            return False
+        while not index.verify():
+            if not getattr(index, "still_loading", False):
+                log.info("The cue answers from words alone: %s", index.unavailable_reason)
+                return False
+            # The machine's one copy is still loading, on a busy machine: this
+            # thread has nothing else to do, so it waits for it.
+            if self._stopped.wait(1.0):
+                return False
         self._index = index
         self.warm.set()
         return True
@@ -1298,17 +1323,18 @@ class CueAnswerer:
         """What the cue shows of ``lines`` once judged: at most ``CUE_LINES``
         scoring at least ``CUE_JUDGE_THRESHOLD``, the likeliest first, each
         with its score; and how the judging went ("shown", "none",
-        "no-candidates", "timeout" or "error"). One call, which must end by
-        ``by`` (a ``time.monotonic()`` value) and never outlasts
-        ``jev.TIMEOUT``. On a timeout or an error, nothing."""
+        "no-candidates", "timeout", "error", or NO_TIME, when too little was
+        left to ask). One call, which must end by ``by`` (a
+        ``time.monotonic()`` value) and never outlasts ``jev.TIMEOUT``. On a
+        timeout or an error, nothing."""
         self._count(messages=1)
         if not lines:
             self._count(no_candidates=1)
             return [], "no-candidates"
         room = min(jev.TIMEOUT, by - time.monotonic())
         if room < JUDGE_MIN_SECONDS:
-            self._count(timeouts=1, last_failure="timeout")
-            return [], "timeout"
+            self._count(no_time=1)
+            return [], NO_TIME
         judge = self._judge or jev.ask
         self._count(calls=1)
         try:
@@ -1457,6 +1483,8 @@ def judge_health(answerer: Any = None, environ: Mapping[str, str] | None = None)
         if counts.get("messages"):
             line += (f" This session: {counts['calls']} asked, {counts['timeouts']} timed out, "
                      f"{counts['errors']} failed, and the cue showed nothing for those.")
+            if counts.get("no_time"):
+                line += f" {counts['no_time']} not asked: finding the lines took too long."
     return {**status, "counts": counts, "line": line}
 
 
@@ -1503,7 +1531,7 @@ def prompt_hook(
     timeout raises ``HookTimeout``, a store locked through a second try
     ``StoreBusy``.
     """
-    from .authorship import clean_session_id
+    from .authorship import clean_session_id, each_version, memory_names
     from .attribution import hook_origin
     from .code_version import MAINTENANCE_CODE_VERSION
     from .store.fts import meaningful_words
@@ -1562,6 +1590,15 @@ def prompt_hook(
             minimum = read_once_more(store.min_code_version, deadline=deadline)
             if minimum is not None and minimum > MAINTENANCE_CODE_VERSION:
                 return ""  # a newer Mnemos has opened this store
+            # Read here, while the store is still this thread's.
+            names = memory_names(store.get_meta, {
+                "agent_id": agent_id, "person_id": person_id, "project_scope": project_scope,
+            })
+            # Who this session is takes a look at its transcript, so it is found
+            # beside the search, and only where a line may need saying whose it is.
+            reader = (
+                _aside(_reader_of(session, store, env)) if each_version(names) else None
+            )
             _check(deadline)
             room = deadline - time.monotonic()
             if judged:
@@ -1575,8 +1612,12 @@ def prompt_hook(
                 )
                 ruled = reply is not None and reply.get("judge") == jev.JEV
                 lines, via = (_valid_lines(reply["lines"]) if ruled else []), jev.JEV
-                if not ruled:
-                    failure = "no answerer judged"
+                if reply is None:
+                    failure = asked.get("reason") or NO_ANSWERER
+                elif not ruled:
+                    failure = ANOTHER_PROTOCOL  # older code, which can't judge
+                elif reply.get("judged") == NO_TIME:
+                    failure = TIMEOUT
                 elif reply.get("judged") in ("timeout", "error"):
                     failure = f"judge {reply['judged']}"
             else:
@@ -1614,6 +1655,8 @@ def prompt_hook(
         shown = set(seen["shown"])
         known = set(seen["texts"])
         lines = [line for line in lines if line["id"] not in shown and line["key"] not in known][:CUE_LINES]
+        if reader is not None and lines:
+            lines = _signed(lines, names, reader(deadline - READER_MARGIN))
         _check(deadline)
         block = format_block(lines)
     except HookTimeout:
@@ -1649,6 +1692,39 @@ def prompt_hook(
         # Nothing to show: a silence, or a failure the cue went quiet on.
         seen_file.record((), (), answered=via, failure=failure, because=because)
     return block
+
+
+def _reader_of(session: str | None, store: Any, env: Mapping[str, str]) -> Callable[[], str]:
+    """How to find the model this session is (``authorship.session_reader``).
+    What it introduced itself as is read now, from a store another thread is
+    about to have; the rest waits until it is asked."""
+    from .authorship import session_introduction_key, session_reader
+
+    introduced = store.get_meta(session_introduction_key(session)) if session else None
+    environ = {**env, "CLAUDE_CODE_SESSION_ID": session or ""}
+    return lambda: session_reader(lambda _key: introduced, environ)
+
+
+def _aside(find: Callable[[], str]) -> Callable[[float], str]:
+    """``find``, begun now in a thread of its own. What comes back waits for it
+    until the moment it is given (a ``time.monotonic()`` value), and says ``""``
+    when it isn't there by then or it failed: the cue never waits on it."""
+    found: list[str] = []
+
+    def run() -> None:
+        try:
+            found.append(find())
+        except Exception as exc:
+            log.debug("The cue couldn't tell whose session this is: %s", type(exc).__name__)
+
+    thread = threading.Thread(target=run, name="mnemos-cue-reader", daemon=True)
+    thread.start()
+
+    def answer(by: float) -> str:
+        thread.join(max(0.0, by - time.monotonic()))
+        return found[0] if found else ""
+
+    return answer
 
 
 class _Words:
@@ -1706,8 +1782,24 @@ def _failed(seen_file: SeenFile, kind: str) -> None:
         pass
 
 
+def _signed(lines: list[dict[str, Any]], names: Any, reader: str) -> list[dict[str, Any]]:
+    """The lines as ``reader`` should take them, where each version of a model
+    holds its own beliefs: one that another wrote says who (``by``), and with no
+    reader known, every signed one does. The hook decides it, not the answerer
+    that found the lines, which may be another session's."""
+    from .authorship import called, same_self
+
+    return [
+        {**line, "by": called(line["model"], names)}
+        if line.get("model") and not same_self(line["model"], reader, names) else line
+        for line in lines
+    ]
+
+
 def _valid_lines(lines: Any) -> list[dict[str, Any]]:
     """An answerer's lines, each checked for what the block prints."""
+    from .authorship import clean_model_id
+
     valid = []
     for line in lines if isinstance(lines, list) else []:
         if not isinstance(line, dict):
@@ -1721,6 +1813,7 @@ def _valid_lines(lines: Any) -> list[dict[str, Any]]:
             "key": line["key"], "lesson": bool(line.get("lesson")),
             "similarity": similarity if isinstance(similarity, (int, float)) else None,
             "score": score if isinstance(score, (int, float)) and not isinstance(score, bool) else None,
+            "model": clean_model_id(line.get("model")),
         })
     return valid
 

@@ -48,6 +48,7 @@ from ...simple_tools import (
     MAX_RECALL_RESULTS,
     MAX_REFLECTION_CHARS,
     SERVER_INSTRUCTIONS,
+    instructions_for,
     limit_output,
     text_arg,
 )
@@ -904,7 +905,8 @@ class MnemosMemoryProviderCore:
                 packet = _PAGE_OFFERED.sub(_page_where_it_opens, packet)
             elif self._page_shows_others():
                 packet = _PAGE_OFFERED.sub(lambda found: found.group(0) + _PAGE_ALSO_THE_OTHERS, packet)
-            body = f"# Mnemos Identity Continuity\n{_RULES_HERE}\n\n{_THIS_AGENT}\n\n{packet}"
+            rules = instructions_for(_RULES_HERE, self._runtime._names())
+            body = f"# Mnemos Identity Continuity\n{rules}\n\n{_THIS_AGENT}\n\n{packet}"
         else:
             # Read, not woken: a wake counts a session and spends what shows
             # once (a question, the person's note) on a run nobody is in.

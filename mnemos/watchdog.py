@@ -30,13 +30,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .cue import (
+    ANOTHER_PROTOCOL,
     BUSY,
     CUE_MIN_WORDS,
     JUDGE_CALLS_KEPT,
     JUDGE_CALLS_KEY,
+    NO_ANSWERER,
     NOT_NAMED,
     SOCKET_TOO_LONG,
     TIMEOUT,
+    WARMING,
     judged_calls,
     offered_summary,
     scope_key,
@@ -702,6 +705,14 @@ _CUE_FIXES = {
     BUSY: "nothing to fix, another process held the store and it passes",
     SOCKET_TOO_LONG: "a shorter HOME fixes it",
     NOT_NAMED: "nothing to fix, an older hook counted these without naming them",
+    WARMING: "nothing to fix, the session's Mnemos server was still loading its model and it passes",
+    NO_ANSWERER: (
+        "the session's Mnemos server wasn't up, which passes once it has started; "
+        "if it goes on, a restart of the session starts it again"
+    ),
+    ANOTHER_PROTOCOL: (
+        "a restart of the session fixes it (its Mnemos server runs older or newer code than the hook)"
+    ),
 }
 _CUE_RESTART = "a restart of the session fixes it (it starts the session's Mnemos server again)"
 # The judge's own failures, which its own check watches and flags by its own
@@ -711,18 +722,18 @@ _JUDGES_OWN = ("judge timeout", "judge error")
 # share of the week's messages, or for any one of a kind that something
 # fixes: an error, no answerer to judge, or a socket path too long to open.
 CUE_FLAG_SHARE = 0.05
-# Timeouts, a busy store and failures an older hook didn't name pass on their
-# own, and nothing the person does fixes them: when they are all that failed,
+# Timeouts, a busy store, a model still loading and failures an older hook
+# didn't name pass on their own, and nothing the person does fixes them: when they are all that failed,
 # the flag waits until they are this share of the week's messages, a cue that
 # mostly isn't answering. Under it they stay counted on the cue's line
 # (2026-10-16: ATTENTION, then "nothing to fix", for 158 of 1,105 messages on
 # a machine running many sessions).
 CUE_PASSING_SHARE = 0.25
-_PASSES_ON_ITS_OWN = (TIMEOUT, BUSY, NOT_NAMED)
+_PASSES_ON_ITS_OWN = (TIMEOUT, BUSY, WARMING, NOT_NAMED)
 
 
 def _always_flagged(kind: str) -> bool:
-    return kind.startswith("error (") or kind in ("no answerer judged", SOCKET_TOO_LONG)
+    return kind.startswith("error (") or kind in (NO_ANSWERER, ANOTHER_PROTOCOL, SOCKET_TOO_LONG)
 
 
 def _cue_fix(kind: str) -> str:
@@ -747,8 +758,8 @@ def _cue(store: EngramStore, scope: dict[str, str], now: datetime, index: Any) -
 
     Flagged when the messages it could not answer are at least
     ``CUE_FLAG_SHARE`` of the week's (``CUE_PASSING_SHARE`` when all of them
-    pass on their own: timeouts, a busy store), or for any error, any message with no
-    answerer to judge it, or any it answered by words because no server can
+    pass on their own: timeouts, a busy store), or for any error, any message
+    whose judging found no answerer or one on other code, or any it answered by words because no server can
     open its socket under this HOME: the flag says which of those kinds
     dominates and the one thing that fixes it (WP-E2). Jev's own failures are
     left to the judge's check."""
@@ -790,10 +801,10 @@ def _cue(store: EngramStore, scope: dict[str, str], now: datetime, index: Any) -
     flagged = dict(failed) if share_met else {k: n for k, n in failed.items() if _always_flagged(k)}
     by_socket = summary["words_because"].get(SOCKET_TOO_LONG, 0)
     if by_socket:
-        flagged[SOCKET_TOO_LONG] = by_socket
+        flagged[SOCKET_TOO_LONG] = flagged.get(SOCKET_TOO_LONG, 0) + by_socket
     if flagged:
         kind, count = _most_first(flagged)[0]
-        if kind == SOCKET_TOO_LONG:
+        if kind == SOCKET_TOO_LONG and by_socket:
             flag = (
                 f"The cue answered {by_socket} of {_count(messages, 'message')} here in the last "
                 f"{WINDOW.days} days by words alone, because the socket path under this HOME is too long "

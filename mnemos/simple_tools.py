@@ -8,6 +8,10 @@ not Mnemos's to choose.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from .authorship import each_version
+
 MAX_CAPTURE_CHARS = 65_536
 MAX_HANDOFF_CHARS = 16_384
 MAX_JOURNAL_CHARS = 16_384
@@ -68,3 +72,16 @@ Never narrate the machinery: don't mention tools, databases, scopes, engrams or 
 Several models may share this memory. Sign every write with signed_as: a name the human gave you, else your exact model id; if it changes, call mnemos_introduce again. Your earlier versions are you; another kind of model is a colleague: use its work, don't claim it. Never ask the human what model you are.
 
 Storage is local. Nothing leaves unless the human has a provider or quiet hours on."""
+
+# What the rules say of a model's other versions, in every memory until it
+# chooses, and in one where each version holds its own beliefs (``mnemos
+# identity versions``). Two characters longer, which is all the room advanced
+# mode has left.
+_ONE_MIND = "Your earlier versions are you;"
+_OWN_BELIEFS = "Versions share work, not belief;"
+
+
+def instructions_for(instructions: str, names: Mapping[str, str] | None) -> str:
+    """The rules a session is given, as its memory has them (``names`` is what
+    the memory says about who is who, ``authorship.memory_names``)."""
+    return instructions.replace(_ONE_MIND, _OWN_BELIEFS) if each_version(names) else instructions

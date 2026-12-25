@@ -97,6 +97,11 @@ or a `.env` Mnemos reads) or `embeddings.provider` in its config, with a
 is sent the words of every memory and question it embeds. `mnemos doctor` says
 which one meaning uses, and why.
 
+Your sessions share one copy of the local model, held by a small process of its
+own. Only you can reach it: its socket is in `~/.mnemos/run`, the file 0600 in a
+0700 folder. It is given texts and answers with numbers. It opens no memory,
+keeps nothing, and never uses the network.
+
 ## The Cue's Judge
 
 The cue can ask a judge which of the memories it proposes bear on a message:

@@ -45,7 +45,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .state import DEFAULT_AT
+from .state import DEFAULT_AT, version_key
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,11 @@ class SchedulerJob:
             raise ValueError(
                 f"job {self.name}: set exactly one of interval_seconds or daily_at"
             )
+
+    @property
+    def is_an_hour(self) -> bool:
+        """Whether this is a quiet hour, not upkeep."""
+        return self.args[:1] == ("life",)
 
     @property
     def schedule_description(self) -> str:
@@ -188,13 +193,23 @@ def hour_jobs(
     dream_at: tuple[int, int] | None = None,
     runner: str = "claude-code",
     model: str | None = None,
+    version: str = "",
 ) -> list[SchedulerJob]:
     """The quiet hours, at the given times or their own (08:00, 19:00, and
     03:30 for the dream, after the deep upkeep). With the Codex runner the
     dream's job runs it through Codex (``--runner codex``, and ``--model``
     when a Codex model is chosen); Codex runs no other hour, so the other two
-    are here only to be found and taken off."""
+    are here only to be found and taken off.
+
+    With ``version``, a version of the model that has hours of its own
+    (``state.hour_versions``), they are its jobs, apart from the memory's and
+    from any other version's, and each says whose hour it is (``--for``)."""
     mine, ours, dream = HOUR_JOBS
+    if version:
+        mine, ours, dream = (
+            replace(job, name=f"{job.name}-{version_key(version)}", args=(*job.args, "--for", version))
+            for job in HOUR_JOBS)
+        runner = "claude-code"
     dream = replace(dream, daily_at=dream_at or dream.daily_at)
     if runner == "codex":
         dream = replace(dream, args=(*dream.args, "--runner", "codex",
@@ -204,6 +219,73 @@ def hour_jobs(
         replace(ours, daily_at=ours_at or ours.daily_at),
         dream,
     ]
+
+
+def hour_kind(job: SchedulerJob) -> str:
+    """Which hour a quiet hour's job runs, whoever's it is: mine, ours or dream."""
+    return job.args[job.args.index("--hour") + 1]
+
+
+def _read_plist(path: Path) -> dict:
+    """What a LaunchAgent says, or ``{}`` when it can't be read: one job's file
+    cut short is no reason for the rest to stop."""
+    try:
+        said = plistlib.loads(path.read_bytes())
+    except Exception:  # plistlib passes on whatever its parser raised
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def starved_hours(agent_id: str, version: str = "") -> set[str]:
+    """Which of these hours an earlier Mnemos left in macOS's background
+    (``launchd_plist``): each is scheduled again when it is next turned on."""
+    if detect_backend() != "launchd":
+        return set()
+    return {hour_kind(job) for job in hour_jobs(version=version)
+            if _read_plist(launchd_plist_path(agent_id, job)).get("ProcessType") == "Background"}
+
+
+def version_hours(agent_id: str) -> dict[str, list[str]]:
+    """The hours on this host that are one version's own (``hour_jobs``): each
+    version, by model id, and which hours it has. A job's name says it is one,
+    however little else of it can be read, so none is left that nothing lists;
+    whose it is is the id it runs for (``--for``), else what its name holds of it."""
+    backend = detect_backend()
+    crontab = read_crontab().splitlines() if backend == "crontab" else []
+    found: dict[str, list[str]] = {}
+    for job in HOUR_JOBS:
+        commands: dict[str, list[str]] = {}
+        if backend == "launchd":
+            start = f"{label_for(agent_id, job)}-"
+            for path in sorted(launchd_plist_path(agent_id, job).parent.glob("*.plist")):
+                if path.name.startswith(start):
+                    argv = _read_plist(path).get("ProgramArguments")
+                    commands[path.stem.removeprefix(start)] = argv if isinstance(argv, list) else []
+        elif backend == "systemd":
+            start = f"{systemd_unit_names(agent_id, job)[0].removesuffix('.service')}-"
+            for path in sorted(systemd_unit_dir().glob("*.*")):
+                if path.name.startswith(start) and path.suffix in (".service", ".timer"):
+                    argv = commands.setdefault(path.name.removeprefix(start).removesuffix(path.suffix), [])
+                    try:
+                        argv += [word for line in path.read_text(encoding="utf-8").splitlines()
+                                 if line.startswith("ExecStart=") for word in shlex.split(line.partition("=")[2])]
+                    except (OSError, ValueError):
+                        continue
+        elif backend == "crontab":
+            for line in crontab:
+                command, marked, key = line.rstrip().rpartition(f"{CRON_MARKER}:{agent_id}:{job.name}-")
+                if marked:
+                    try:
+                        commands[key] = shlex.split(command)
+                    except ValueError:
+                        commands[key] = []
+        for key, argv in commands.items():
+            said = {flag: str(word) for flag, word in zip(argv, argv[1:]) if flag in ("--for", "--agent-id")}
+            if not key or said.get("--agent-id", agent_id) != agent_id:
+                continue  # another agent's, whose name begins as this one's job does
+            version = said.get("--for", "")
+            found.setdefault(version if version and version_key(version) == key else key, []).append(hour_kind(job))
+    return found
 
 
 def _find_cli(command: str, setting: str) -> str | None:
@@ -373,10 +455,13 @@ def launchd_plist(
         "RunAtLoad": False,
         "StandardOutPath": log,
         "StandardErrorPath": log,
-        "ProcessType": "Background",
-        # Missed runs (laptop asleep) should still happen once on wake
-        # rather than being silently skipped until the next interval.
-        "LowPriorityIO": True,
+        # Upkeep can wait for the machine to be free. An hour has a time to end
+        # by, and what macOS runs in its background gets next to no processor
+        # while anything else wants it: beside a video rendering, a memory
+        # server started from a Background job had kept nothing after 70
+        # seconds, where it took 11 from a Standard one and 3 in a session.
+        "ProcessType": "Standard" if job.is_an_hour else "Background",
+        "LowPriorityIO": not job.is_an_hour,
     }
     if working_dir:
         payload["WorkingDirectory"] = working_dir
@@ -804,7 +889,7 @@ def installed_daily_at(blueprint: dict, entry: dict, crontab: str = "") -> tuple
     backend = blueprint["backend"]
     try:
         if backend == "launchd":
-            when = plistlib.loads(entry["path"].read_bytes()).get("StartCalendarInterval") or {}
+            when = _read_plist(entry["path"]).get("StartCalendarInterval") or {}
             return int(when["Hour"]), int(when["Minute"])
         if backend == "systemd":
             timer = next(path for path in entry["units"] if str(path).endswith(".timer"))
@@ -842,7 +927,7 @@ def installed_command(blueprint: dict, entry: dict, crontab: str = "") -> tuple[
     backend = blueprint["backend"]
     try:
         if backend == "launchd":
-            job = plistlib.loads(entry["path"].read_bytes())
+            job = _read_plist(entry["path"])
             argv = [str(word) for word in job.get("ProgramArguments") or []]
             environment = job.get("EnvironmentVariables") or {}
             return (argv, {str(k): str(v) for k, v in environment.items()}) if argv else None

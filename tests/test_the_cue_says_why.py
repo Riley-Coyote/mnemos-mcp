@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from mnemos.simple_runtime import MnemosRuntime, format_health_card
+from tests.test_jev_gate import _Judge, _switched_on, key  # noqa: F401  (key is a fixture)
 from tests.test_the_cue import (  # noqa: F401  (meaning and home are fixtures)
     MESSAGE,
     SCOPE,
@@ -446,3 +447,107 @@ def test_each_kind_keeps_the_times_of_its_last_twenty_failures(tmp_path, home):
     assert len(times.get("timeout", [])) == 20 and len(times.get("busy", [])) == 1, times
     moments = [datetime.fromisoformat(when) for when in times["timeout"]]
     assert moments == sorted(moments) and all(m.tzinfo is not None for m in moments), moments
+
+
+# ── With the judge on, each miss under its own reason ──
+
+_LINES = {"v": 2, "ok": True, "meaning": True, "lines": []}
+
+
+def _reply(**fields) -> bytes:
+    return (json.dumps({**_LINES, **fields}) + "\n").encode()
+
+
+@pytest.mark.parametrize("reply, reason, advice", [
+    (None, "timeout", "less busy"),
+    (_reply(ok=False, why="busy"), "busy", "another process held the store"),
+    (_reply(ok=False, why="warming"), "warming", "still loading its model"),
+    (_reply(ok=False, why="ValueError: x"), "error (ValueError)", "a restart of the session fixes it"),
+    (_reply(), "another protocol", "a restart of the session fixes it"),
+    (_reply(judge="jev", judged="no-time"), "timeout", "less busy"),
+    (_reply(judge="jev", judged="timeout"), "judge timeout", None),
+    ("nobody", "no answerer", "wasn't up"),
+])
+def test_a_message_nothing_judged_is_counted_by_what_happened(
+    tmp_path, meaning, home, key, reply, reason, advice,  # noqa: F811
+):
+    """With the judge on, a session's server that is slow, busy, loading,
+    broken, older or absent are six different things, and only some are fixed
+    by a restart. Jev's own timeout stays Jev's (its own check watches it)."""
+    db = _store(tmp_path / "memory.db", *_gate_memories().values())
+    thread = None
+    if reply != "nobody":
+        thread = _fake_answerer(cue.answerer_path(os.getpid(), cue.scope_key(str(db), **SCOPE)), reply)
+
+    try:
+        assert _hook(db, MESSAGE, CLAUDE_PID=str(os.getpid()), **_switched_on(key)) == ""
+    except cue.HookTimeout:
+        # It waits until just before its deadline: on a busy machine it can wake
+        # past it, and leaves the other way. Nothing shows, and it counts once.
+        assert reply is None, "only the server that never answers takes that long"
+    if thread is not None:
+        thread.join(5)
+
+    seen = _seen("session-one", db)
+    assert (seen["failures"], seen["failure_kinds"]) == (1, {reason: 1}), seen
+    _data, card = _health(db)
+    attention = _cue_attention(card)
+    if advice is None:
+        assert not attention, card
+    else:
+        assert len(attention) == 1 and reason in attention[0] and advice in attention[0], card
+
+
+def test_lines_found_too_late_to_be_judged_are_the_servers_timeout(
+    tmp_path, meaning, home, key, monkeypatch,  # noqa: F811
+):
+    """The lines come with too little time left to ask Jev. It was never
+    asked, so it didn't time out: the session's server did."""
+    import mnemos.simple_runtime as simple_runtime
+
+    db = _store(tmp_path / "memory.db", *_gate_memories().values())
+    real = simple_runtime.cue_memories
+    judge = _Judge(default=0.99)
+    cue.mark_hook_in_use()
+    answerer = cue.CueAnswerer(str(db), claude_pid=os.getpid(), judge=judge, **SCOPE)
+    assert answerer.start() and answerer.ready.wait(10)
+
+    def slow(store, *args, **kwargs):
+        lines = real(store, *args, **kwargs)
+        # Leaves the reply its time, and the judge less than it needs.
+        time.sleep(max(0.0, answer_by - cue.JUDGE_MIN_SECONDS / 2 - time.monotonic()))
+        return lines
+
+    monkeypatch.setattr(simple_runtime, "cue_memories", slow)
+    try:
+        answer_by = time.monotonic() + 0.4
+        why: dict = {}
+        reply = cue.ask_answerer(
+            answerer.key, MESSAGE, environ={"CLAUDE_PID": str(os.getpid())}, judge="jev",
+            answer_seconds=0.4 + cue.JUDGE_MARGIN, why=why,
+        )
+        counts = answerer.judge_counts()
+    finally:
+        answerer.stop()
+
+    assert reply is not None and reply["judged"] == "no-time", (reply, why)
+    assert judge.calls == [] and counts["no_time"] == 1 and counts["timeouts"] == 0
+
+
+def test_misses_counted_before_they_said_why_are_not_given_a_reason(tmp_path, meaning, home):
+    """An older hook counted every one of these as "no answerer judged",
+    whatever it was. They stay counted, under no reason, and send nobody to
+    restart a session for them."""
+    db = _store(tmp_path / "memory.db", *_gate_memories().values())
+    seen = cue.SeenFile("a-week", cue.scope_key(str(db), **SCOPE))
+    for _ in range(4):
+        seen.record((), (), answered="jev")
+    for _ in range(6):
+        seen.record((), (), answered="jev", failure="no answerer judged")
+
+    data, card = _health(db)
+    check = data["watchdog"]["checks"]["cue"]
+    assert check["failures_by_kind"] == {"not named": 6} and check["last_failure"] == "not named", check
+    attention = _cue_attention(card)
+    assert len(attention) == 1 and "nothing to fix" in attention[0], card
+    assert "restart" not in attention[0], card

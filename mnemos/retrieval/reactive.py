@@ -66,7 +66,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -81,11 +81,12 @@ from ..store.fts import (
     fts_words,
     or_query,
     rank_by_words,
-    search_among,
     search_words,
 )
+from ..store.embedding_index import StoredPassages, text_hash
 
 if TYPE_CHECKING:
+    from ..store.live import LiveMemories
     from ..store.sqlite_store import EngramStore
 
 log = logging.getLogger(__name__)
@@ -262,7 +263,6 @@ class ReactiveRetriever:
 
     def search_terms(
         self, cue: str, *, agent_id: str, person_id: str, project_scope: str,
-        lessons: dict[str, str] | None = None,
     ) -> tuple[list[str], list[str]]:
         """The words of ``cue`` recall searches for (``search_words``), and
         those it leaves out: the ones in more than ``common_share`` of the
@@ -286,7 +286,7 @@ class ReactiveRetriever:
             return words, []
         common = common_words(
             self._store, words, agent_id=agent_id, person_id=person_id,
-            project_scope=project_scope, share=self._common_share, lessons=lessons,
+            project_scope=project_scope, share=self._common_share,
         )
         return (
             [word for word in words if word.lower() not in common],
@@ -349,7 +349,8 @@ class ReactiveRetriever:
         if not cue or not cue.strip():
             return []
         scope = {"agent_id": agent_id, "person_id": person_id, "project_scope": project_scope}
-        engrams: dict[str, Engram] = {}
+        # Each memory found, and its state.
+        state_of: dict[str, str] = {}
 
         # The cue's vector first. The words cut hands the decision to meaning,
         # so it holds only when meaning runs for this cue: a remote timeout or
@@ -376,14 +377,17 @@ class ReactiveRetriever:
         # word left out and meaning able to find everything, there are no
         # words lists, and meaning decides alone. A cue with no word to search
         # is searched as a phrase, as before.
-        # The lessons, read once: ranked by their words below, and counted in
-        # each word's share (a word most lessons hold is common too).
-        lessons_of = getattr(self._store, "live_memory_lessons", None)
-        lessons = lessons_of(**scope) if lessons_of is not None else {}
         terms, common = (
-            self.search_terms(cue, lessons=lessons, **scope)
+            self.search_terms(cue, **scope)
             if vector is not None else (search_words(cue), [])
         )
+        # What is asked of every live memory, as of one moment: read here, once
+        # the words are chosen (which reads it too), and not again for this
+        # cue, so a write meanwhile can't leave half of it older than the rest.
+        # The memories themselves are loaded at the end, the ones that may be
+        # returned: until then an id and its state are all that's needed.
+        live = self._store.live_memories(**scope)
+        lessons = live.lessons
         every_word = _to_fts_query(cue)
         note_by_id = {str(note["id"]): note for note in notes or []}
         note_texts = {item_id: note.get("content") or "" for item_id, note in note_by_id.items()}
@@ -391,13 +395,10 @@ class ReactiveRetriever:
         # candidate's vectors: after it, the same queries took about 5 ms
         # more a recall on the live copy.
         memory_query = or_query(terms) if terms else (None if common else every_word)
-        ranked: list[tuple[Engram, float]] = []
-        dormant: list[tuple[Engram, float]] = []
+        ranked: list[tuple[str, float]] = []
+        dormant: list[tuple[str, float]] = []
         if memory_query is not None and not only_notes:
-            ranked = self._store.search_fts_ranked(memory_query, limit=WORD_SEEDS, **scope)
-            dormant = self._store.search_fts_ranked(
-                memory_query, limit=DORMANT_SEED_LIMIT, state="dormant", **scope,
-            )
+            ranked, dormant = _by_state(live, live.matching(memory_query))
 
         # 1c, first: MEANING's scores, over only what may be returned: the
         # memories live in the scope and the notes, each by its closest
@@ -406,13 +407,15 @@ class ReactiveRetriever:
         # couldn't use: what decides where the cut holds is the scorer's own
         # verdict. Its hits join the ranking below (1c), as they always have.
         # A search that fails leaves meaning off for this cue: nothing is cut.
-        live: set[str] | None = None
+        findable: set[str] = set() if only_notes else set(live.states)
         hits: list[tuple[str, float]] = []
         unusable: dict[str, set[str]] | None = {} if common else None
+        stored = StoredPassages() if common else None
         if meaning_runs:
             try:
-                live = set() if only_notes else self._store.live_engram_ids(**scope)
-                hits = self._meaning_hits(cue, live | set(note_by_id), note_texts, vector, unusable)
+                hits = self._meaning_hits(
+                    cue, findable | set(note_by_id), note_texts, vector, unusable, stored,
+                )
             except Exception as exc:
                 # Meaning is optional — words still work — but a failure here
                 # is a bug, not a missing backend (the index reports those
@@ -421,33 +424,28 @@ class ReactiveRetriever:
                 hits, (terms, common) = [], (search_words(cue), [])
         unseen: set[str] = set()
         unseen_notes: set[str] = set()
-        if common and live is not None:
-            unseen, unseen_notes = self._unseen_by_meaning(live, note_texts, scope, unusable or {})
-        none_found = bool(live) and unseen >= live
+        if common and stored is not None:
+            unseen, unseen_notes = self._unseen_by_meaning(
+                live, findable, note_texts, unusable or {}, stored,
+            )
+        none_found = bool(findable) and unseen >= findable
         if (none_found or not common) and memory_query != every_word and not only_notes:
             # Meaning can find none of them, or its search failed: nothing is
             # cut, and every word is searched.
-            ranked = self._store.search_fts_ranked(every_word, limit=WORD_SEEDS, **scope)
-            dormant = self._store.search_fts_ranked(
-                every_word, limit=DORMANT_SEED_LIMIT, state="dormant", **scope,
-            )
+            ranked, dormant = _by_state(live, live.matching(every_word))
         if unseen and not none_found:
-            ranked = _merged(
-                ranked, self._words_among(every_word, unseen, "active", WORD_SEEDS, scope),
-                WORD_SEEDS,
-            )
-            dormant = _merged(
-                dormant, self._words_among(every_word, unseen, "dormant", DORMANT_SEED_LIMIT, scope),
-                DORMANT_SEED_LIMIT,
-            )
+            more, more_dormant = _by_state(live, live.matching(every_word, unseen))
+            ranked = _merged(ranked, more, WORD_SEEDS)
+            dormant = _merged(dormant, more_dormant, DORMANT_SEED_LIMIT)
         ranked += dormant
         ranked.sort(key=lambda found: found[1])
         memory_words: list[str] = []
-        for engram, _rank in ranked:
-            if engram.owner_agent_id != agent_id or engram.id in engrams:
-                continue
-            engrams[engram.id] = engram
-            memory_words.append(engram.id)
+        # Shared memory's graph is every author's: its words are the shared
+        # lane's below, and none are this reader's own.
+        for item_id, _rank in ranked if agent_id is not None else ():
+            if item_id not in state_of:
+                state_of[item_id] = live.states[item_id]
+                memory_words.append(item_id)
 
         # 1a'. WORDS among their lessons: the impacts the agent wrote, which
         # the full-text index doesn't hold. A memory whose content is about a
@@ -460,15 +458,14 @@ class ReactiveRetriever:
             # its words now: one written after the capture waits for it.
             every_lesson_word = set(unseen)
             if common:
-                every_lesson_word |= set(lessons) - self._lessons_found_by_meaning(lessons, unusable or {})
+                every_lesson_word |= set(lessons) - self._lessons_found_by_meaning(
+                    lessons, unusable or {}, stored,
+                )
             for item_id, _score in rank_by_words(
                 cue, lessons, limit=WORD_SEEDS, terms=terms, every_word_for=every_lesson_word,
+                index=live.lesson_words,
             ):
-                if item_id not in engrams:
-                    engram = self._store.get_engram_in_scope(item_id, **scope)
-                    if engram is None or engram.state not in ("active", "dormant"):
-                        continue
-                    engrams[item_id] = engram
+                state_of[item_id] = live.states[item_id]
                 lesson_words.append(item_id)
         memory_words = better_rank(memory_words, lesson_words)
 
@@ -476,6 +473,7 @@ class ReactiveRetriever:
         # search. Always by every word: how common a word is in this scope
         # says nothing about another store, and meaning never searches it.
         shared_words: list[str] = []
+        from_shared: dict[str, Engram] = {}
         if self._shared_store and not only_notes:
             try:
                 if hasattr(self._shared_store, "search_fts_ranked"):
@@ -483,8 +481,9 @@ class ReactiveRetriever:
                 else:
                     shared = [(e, -1.0) for e in self._shared_store.search_fts(every_word, limit=20)]
                 for engram, _rank in shared:
-                    if engram.visibility in ("shared", "public") and engram.id not in engrams:
-                        engrams[engram.id] = engram
+                    if engram.visibility in ("shared", "public") and engram.id not in state_of:
+                        from_shared[engram.id] = engram
+                        state_of[engram.id] = engram.state
                         shared_words.append(engram.id)
             except Exception:
                 pass  # Shared store is optional
@@ -500,17 +499,11 @@ class ReactiveRetriever:
         # came by meaning.
         similarity: dict[str, float] = {}
         meaning: list[str] = []
-        try:
-            for item_id, sim in hits:
-                if item_id not in note_by_id and item_id not in engrams:
-                    engram = self._store.get_engram_in_scope(item_id, **scope)
-                    if engram is None or engram.state not in ("active", "dormant"):
-                        continue
-                    engrams[item_id] = engram
-                similarity[item_id] = sim
-                meaning.append(item_id)
-        except Exception as exc:
-            _log_seed_failure_once(exc)
+        for item_id, sim in hits:
+            if item_id not in note_by_id and item_id not in state_of:
+                state_of[item_id] = live.states[item_id]
+            similarity[item_id] = sim
+            meaning.append(item_id)
 
         # 1d. FUSE: reciprocal rank over the lists. Each seed starts at
         # its fused score relative to the best match, a dormant one too.
@@ -540,27 +533,20 @@ class ReactiveRetriever:
         # neither receive nor relay. A memory lit through links can match the
         # best seed, never outrank it: what was asked for comes first, then
         # what it is tied to.
-        activation = {item_id: act for item_id, act in seed_activation.items() if item_id in engrams}
+        activation = {item_id: act for item_id, act in seed_activation.items() if item_id in state_of}
         frontier = {
             item_id: act for item_id, act in activation.items()
-            if engrams[item_id].state not in _QUIET_STATES
+            if state_of[item_id] not in _QUIET_STATES
         }
         reached = set(activation)
         floor = self._threshold * 0.5
-        state_of: dict[str, str | None] = {}
-
-        def state(item_id: str) -> str | None:
-            if item_id not in state_of:
-                state_of[item_id] = self._store.engram_state_in_scope(item_id, **scope)
-            return state_of[item_id]
-
         for hop in range(1, self._depth + 1):
             hop_decay = self._decay ** hop
             arriving: dict[str, float] = defaultdict(float)
             for sender, sender_activation in frontier.items():
                 if sender_activation < self._threshold:
                     continue
-                for neighbour, share in self._carrying(sender, reached, state):
+                for neighbour, share in self._carrying(sender, reached, live.states):
                     arriving[neighbour] += sender_activation * hop_decay * share
             landed = {
                 target: min(amount, 1.0) for target, amount in arriving.items() if amount >= floor
@@ -569,24 +555,31 @@ class ReactiveRetriever:
                 activation[target] = activation.get(target, 0.0) + amount
             frontier = {
                 target: amount for target, amount in landed.items()
-                if target not in reached and state(target) == "active"
+                if target not in reached and live.states.get(target) == "active"
             }
             reached.update(landed)
             if not frontier:
                 break
+
+        loaded: dict[str, Engram | None] = dict(from_shared)
+
+        def load(item_id: str) -> Engram | None:
+            if item_id not in loaded:
+                loaded[item_id] = self._store.get_engram_in_scope(item_id, **scope)
+            return loaded[item_id]
 
         # 3. EMOTIONAL BIAS: multiplicative boost for congruent engrams
         if emotional_state:
             bias = emotional_state.get_retrieval_bias()
             if bias:
                 for eid in list(activation.keys()):
-                    engram = engrams.get(eid) or self._store.get_engram_in_scope(eid, **scope)
+                    engram = load(eid)
                     if engram and engram.tags:
                         overlap = sum(bias.get(tag, 0.0) for tag in engram.tags)
                         if overlap > 0:
                             activation[eid] *= (1.0 + min(0.5, overlap))
 
-        # 4. LOAD, then FILTER, then CUT
+        # 4. RANK, then LOAD and FILTER from the top, then CUT
         words_rank: dict[str, int] = {}
         for ranked_ids in (memory_words, shared_words, note_words):
             for rank, item_id in enumerate(ranked_ids, start=1):
@@ -623,45 +616,45 @@ class ReactiveRetriever:
                 path = "resonance"
             return detail, path
 
-        results: list[RetrievalResult] = []
-        for eid, level in activation.items():
-            if level < self._threshold:
-                continue
-            engram = engrams.get(eid) or self._store.get_engram_in_scope(eid, **scope)
-            # Cross-DB: check shared store if not found in private
-            if not engram and self._shared_store:
-                engram = self._shared_store.get_engram(eid)
-            # An active memory, or a dormant one the cue matched or a link lit.
-            if not engram or engram.state not in _RECEIVING_STATES:
-                continue
-            # Allow own engrams + shared/public from other agents
-            if engram.owner_agent_id != agent_id and engram.visibility == "private":
-                continue
-            if engram.source.confidence < self._confidence_floor:
-                continue
-            detail, path = breakdown(eid, level, f"{engram.content or ''} {lessons.get(eid, '')}")
-            results.append(RetrievalResult(
-                engram=engram, score=round(level, 4), score_breakdown=detail, retrieval_path=path,
-            ))
-        for item_id, level in seed_activation.items():
-            note = note_by_id.get(item_id)
-            if note is None or level < self._threshold:
-                continue
-            detail, path = breakdown(item_id, level, note_texts[item_id])
-            results.append(RetrievalResult(
-                engram=None, note=note, score=round(level, 4), score_breakdown=detail,
-                retrieval_path=path,
-            ))
-
-        # Best first; between equal scores, the better fused seed first.
-        results.sort(key=lambda r: (-r.score, -r.score_breakdown.get("fused", 0.0)))
+        # Best first; between equal scores, the better fused seed first. What
+        # is under the threshold is no result.
+        order = [
+            (item_id, level) for item_id, level in [
+                *activation.items(),
+                *((item_id, seed_activation[item_id]) for item_id in seed_activation
+                  if item_id in note_by_id),
+            ] if level >= self._threshold
+        ]
+        order.sort(key=lambda found: (-round(found[1], 4), -round(fused.get(found[0], 0.0), 6)))
         top: list[RetrievalResult] = []
-        for result in results:
-            if keep is not None and not keep(result):
-                continue
-            top.append(result)
+        for item_id, level in order:
             if max_results is not None and len(top) >= max_results:
                 break
+            note = note_by_id.get(item_id) if item_id not in activation else None
+            engram = None
+            if note is not None:
+                text = note_texts[item_id]
+            else:
+                engram = load(item_id)
+                # Cross-DB: check shared store if not found in private
+                if not engram and self._shared_store:
+                    engram = self._shared_store.get_engram(item_id)
+                # An active memory, or a dormant one the cue matched or a link lit.
+                if not engram or engram.state not in _RECEIVING_STATES:
+                    continue
+                # Allow own engrams + shared/public from other agents
+                if engram.owner_agent_id != agent_id and engram.visibility == "private":
+                    continue
+                if engram.source.confidence < self._confidence_floor:
+                    continue
+                text = f"{engram.content or ''} {lessons.get(item_id, '')}"
+            detail, path = breakdown(item_id, level, text)
+            result = RetrievalResult(
+                engram=engram, note=note, score=round(level, 4), score_breakdown=detail,
+                retrieval_path=path,
+            )
+            if keep is None or keep(result):
+                top.append(result)
 
         # 5. RECONSOLIDATE the memories this call returns
         if reconsolidate_results:
@@ -670,38 +663,32 @@ class ReactiveRetriever:
         return top
 
     def _carrying(
-        self, sender: str, reached: Collection[str], state: Callable[[str], str | None],
+        self, sender: str, reached: Collection[str], states: Mapping[str, str],
     ) -> list[tuple[str, float]]:
         """The links of ``sender`` that carry activation this hop, as
         ``(neighbour, share)`` with the shares summing to one: its strongest
         ``SPREAD_FAN`` links, walked both ways, to memories in scope and live
-        (active or dormant) that are not lit yet, each weighted by its
-        strength times its relation's weight. A neighbour linked more than
-        once counts at its strongest link. A sender with no such link carries
-        nothing."""
-        links = list(self._store.get_connections(sender))
-        incoming = getattr(self._store, "get_connections_to", None)
-        if incoming is not None:
-            links += incoming(sender)
+        (in ``states``, active or dormant) that are not lit yet, each weighted
+        by its strength times its relation's weight. A neighbour linked more
+        than once counts at its strongest link. A sender with no such link
+        carries nothing."""
+        links = self._store.links_of(sender)
         if self._shared_store:
             try:
-                links += self._shared_store.get_connections(sender)
+                links += [
+                    (link.target_id, link.relation, link.strength)
+                    for link in self._shared_store.get_connections(sender)
+                ]
             except Exception:
                 pass  # Shared store is optional
         weight_of: dict[str, float] = {}
-        for link in links:
-            neighbour = link.target_id
-            if neighbour == sender or neighbour in reached:
+        for neighbour, relation, strength in links:
+            if neighbour == sender or neighbour in reached or neighbour not in states:
                 continue
-            weight = link.strength * _RELATION_WEIGHTS.get(link.relation, 0.5)
+            weight = strength * _RELATION_WEIGHTS.get(relation, 0.5)
             if weight > weight_of.get(neighbour, 0.0):
                 weight_of[neighbour] = weight
-        live = [
-            (neighbour, weight) for neighbour, weight in weight_of.items()
-            if state(neighbour) in _RECEIVING_STATES
-        ]
-        live.sort(key=lambda pair: (-pair[1], pair[0]))
-        carrying = live[:SPREAD_FAN]
+        carrying = sorted(weight_of.items(), key=lambda pair: (-pair[1], pair[0]))[:SPREAD_FAN]
         total = sum(weight for _, weight in carrying)
         if total <= 0:
             return []
@@ -724,61 +711,54 @@ class ReactiveRetriever:
             return None
 
     def _lessons_found_by_meaning(
-        self, lessons: dict[str, str], unusable: dict[str, set[str]],
+        self, lessons: dict[str, str], unusable: dict[str, set[str]], stored: StoredPassages | None,
     ) -> set[str]:
         """The memories whose lesson meaning can find by the lesson's own
         passage (``EmbeddingIndex.lessons_searchable``), one the scorer could
         use. An index that can't say finds none."""
         found = getattr(self._embedding_index, "lessons_searchable", None)
-        if found is None:
+        if found is None or stored is None:
             return set()
         try:
-            return found(lessons, unusable=unusable)
+            return found(lessons, unusable=unusable, stored=stored)
         except Exception as exc:
             _log_seed_failure_once(exc)
             return set()
 
     def _unseen_by_meaning(
-        self, live: Collection[str], note_texts: dict[str, str], scope: dict[str, str],
-        unusable: dict[str, set[str]],
+        self, live: LiveMemories, findable: Collection[str], note_texts: dict[str, str],
+        unusable: dict[str, set[str]], stored: StoredPassages,
     ) -> tuple[set[str], set[str]]:
-        """The live memories and the notes meaning can't find in full now
-        (``EmbeddingIndex.searchable``): no vector of the index's model, one
-        cut from words they no longer hold (a correction since), a tail past
-        ``PASSAGE_LIMIT`` that no vector reads, or a vector the scorer
-        couldn't use (``unusable``, its verdicts on this cue). Their words now
-        are the ones recall's index is built from (``live_memory_texts``). An
-        index that can't say counts for none of them."""
+        """The live memories (``findable``) and the notes meaning can't find in
+        full now (``EmbeddingIndex.searchable``): no vector of the index's
+        model, one cut from words they no longer hold (a correction since), a
+        tail past ``PASSAGE_LIMIT`` that no vector reads, or a vector the
+        scorer couldn't use (``unusable``, its verdicts on this cue;
+        ``stored``, what it read). An index that can't say counts for none of
+        them."""
         searchable = getattr(self._embedding_index, "searchable", None)
         if searchable is None:
-            return set(live), set(note_texts)
+            return set(findable), set(note_texts)
+
+        def text_of(item_id: str) -> str:
+            if item_id in note_texts:
+                return note_texts[item_id]
+            engram = self._store.get_engram(item_id)
+            return engram.content if engram is not None else ""
+
         try:
-            texts_of = getattr(self._store, "live_memory_texts", None)
-            texts = {
-                memory_id: content
-                for memory_id, content, _state in (texts_of(**scope) if texts_of and live else [])
-            }
-            texts.update(note_texts)
-            found = searchable(set(live) | set(note_texts), texts=texts, unusable=unusable)
+            now = {memory_id: live.digest(memory_id) for memory_id in findable}
+            now.update((note_id, text_hash(text)) for note_id, text in note_texts.items())
+            found = searchable(now, text_of=text_of, unusable=unusable, stored=stored)
         except Exception as exc:
             _log_seed_failure_once(exc)
-            return set(live), set(note_texts)
-        return set(live) - found, set(note_texts) - found
-
-    def _words_among(
-        self, query: str, ids: Collection[str], state: str, limit: int, scope: dict[str, str],
-    ) -> list[tuple[Engram, float]]:
-        """``search_fts_ranked`` among ``ids`` only: ``(engram, rank)``."""
-        found: list[tuple[Engram, float]] = []
-        for item_id, rank in search_among(self._store, query, ids, state=state, limit=limit, **scope):
-            engram = self._store.get_engram_in_scope(item_id, **scope)
-            if engram is not None:
-                found.append((engram, rank))
-        return found
+            return set(findable), set(note_texts)
+        return set(findable) - found, set(note_texts) - found
 
     def _meaning_hits(
         self, cue: str, candidates: Collection[str], texts: dict[str, str] | None = None,
         vector: Sequence[float] | None = None, unusable: dict[str, set[str]] | None = None,
+        stored: StoredPassages | None = None,
     ) -> list[tuple[str, float]]:
         """The candidates closest in meaning to ``cue``, at most ``MEANING_SEEDS``,
         none below ``MEANING_FLOOR``, scored before the top is taken. ``texts``
@@ -795,6 +775,8 @@ class ReactiveRetriever:
                 extra["query_vector"] = vector
             if unusable is not None:
                 extra["unusable"] = unusable
+            if stored is not None:
+                extra["stored"] = stored
             return index.search_candidates(
                 cue, candidates, k=MEANING_SEEDS, floor=MEANING_FLOOR, texts=texts, **extra,
             )
@@ -866,16 +848,26 @@ class ReactiveRetriever:
             )
 
 
+def _by_state(
+    live: LiveMemories, matches: list[tuple[str, float]],
+) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """A words search's matches, best first, as recall seeds from them: its
+    first ``WORD_SEEDS`` active memories and ``DORMANT_SEED_LIMIT`` dormant."""
+    active = [found for found in matches if live.states[found[0]] == "active"]
+    dormant = [found for found in matches if live.states[found[0]] == "dormant"]
+    return active[:WORD_SEEDS], dormant[:DORMANT_SEED_LIMIT]
+
+
 def _merged(
-    first: list[tuple[Engram, float]], second: list[tuple[Engram, float]], limit: int,
-) -> list[tuple[Engram, float]]:
+    first: list[tuple[str, float]], second: list[tuple[str, float]], limit: int,
+) -> list[tuple[str, float]]:
     """Two rankings of one full-text index as one: each memory once, at its
     better rank, best first, at most ``limit``."""
-    best: dict[str, tuple[Engram, float]] = {}
-    for engram, rank in [*first, *second]:
-        if engram.id not in best or rank < best[engram.id][1]:
-            best[engram.id] = (engram, rank)
-    return sorted(best.values(), key=lambda found: found[1])[:limit]
+    best: dict[str, float] = {}
+    for item_id, rank in [*first, *second]:
+        if item_id not in best or rank < best[item_id]:
+            best[item_id] = rank
+    return sorted(best.items(), key=lambda found: found[1])[:limit]
 
 
 def _code_older_than(store: Any) -> bool:

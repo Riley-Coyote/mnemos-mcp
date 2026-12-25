@@ -221,7 +221,6 @@ def test_shares_are_counted_from_the_index_and_kept_for_the_process(tmp_path):
     matches the word ("RILEY's" is "riley"); an archived memory, or one in
     another scope, is not counted. Counted once per process, and again when
     the scope's count of live memories changes."""
-    fts._WORD_COUNTS.clear()
     live = [_memory("RILEY's notes, filed.")] + _riley_fillers(29) + _invoices(80)
     elsewhere = [_memory("Riley elsewhere.", scope={"project_scope": "other"}) for _ in range(20)]
     archived = [_memory("Riley, archived.", state="archived") for _ in range(5)]

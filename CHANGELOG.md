@@ -6,8 +6,63 @@
   memory while upkeep is running, the pass can no longer bring it back or mark it
   as recoverable. You can still recover memories that faded naturally by ID.
   Restart servers and workers together so older passes stop. This change cannot
-  repair past withdrawals. Maintenance rule 28 raises the store minimum from 27.
+  repair past withdrawals. Maintenance rule 30 raises the store minimum from 29.
   Rolling back the executable leaves that minimum in place.
+- **Each version of a model can hold its own beliefs.** A new Opus woke in the memory the last one
+  had been keeping, was handed its beliefs as "what i've come to see", and took its quiet hours
+  with one signed note. That's right for a mind that is itself across versions, which every
+  memory still is unless it chooses otherwise. `mnemos identity versions own-beliefs --write`
+  makes a memory a lineage: every version shares the memories, the handoffs and what you've asked
+  for, each line says who wrote it, and beliefs and the journal are each version's own. One takes
+  up another's belief by saying it in its own words, and neither can change the other's. Where the
+  two see something differently, both wake to it, side by side. Each can go by a name of its own,
+  and no other can sign with it. A belief whose version is gone is yours to let go, with `mnemos
+  forget`. The quiet hours go to whoever wrote the most in the last week. It can be changed back,
+  and no word kept is changed.
+- **Each version can have quiet hours of its own.** Two versions that share a memory had one set
+  of hours to divide between them. `mnemos hours on all --for <model-id> --write` gives one its own:
+  each starts once the others' are over unless you choose a time, looks back to its own last hour,
+  opens with its own words, and never waits on another's. The hours already on go to the others.
+- **Your sessions share one copy of the search model.** Every open session loaded its own, with the
+  libraries it needs: twenty-three of them held nearly 8 GB on one Mac. Now the first to need it
+  starts one small process that holds it, about 460 MB, and the others ask that one: a session takes
+  about 90 MB, where it took about 490. Someone with a single session open uses about 60 MB more
+  than before. It leaves half a minute after the last session has closed, and the vectors are the
+  same. On a machine too busy for it to answer, searches go by words until it does, rather than
+  every session loading its own. Where it can't be shared (on Windows, or with
+  `MNEMOS_SHARED_MODEL=off`), each session loads its own, as before; `mnemos doctor` says which it
+  is. Sessions already open keep their own until they restart.
+- **The memories meant to come with a message come in time.** Finding them took longer the more
+  there was to remember: 334 ms at the middle on a memory of 3,610, and over a second for a long
+  message. With the optional judge still to ask, the hook often ran out of time, and 189 of a week's
+  293 messages there got nothing. It now takes about 90 ms, and about 160 for a long one: what only a
+  write can change is kept between messages, 5 MB a session, and read again the moment anything is
+  written, by any process. What comes back is the same, in the same order. A message of many pages
+  can still run out of time with the judge on.
+- **The check-up says why nothing came.** With the judge on, every message it couldn't answer was
+  counted as having no server to ask, and you were told to restart the session, whatever had
+  happened. Each is now counted as what it was (out of time, a busy store, a model still loading, a
+  server on other code, or none), with the advice that fits. Lines found too late to be judged were
+  put down to the judge, which hid them; they count as the server's own. The ones already counted
+  under the old name say no reason.
+- **A quiet hour that ran out of time doesn't count as having looked.** One that was stopped with no
+  journal entry and no note still moved the mark, so whatever it was woken to look back on was
+  skipped for good. The next one now looks over the same days. Each of a dream's questions is asked
+  in one dream, and one that failed or was stopped used them all up too: what it left unanswered is
+  now asked in the next.
+- **A busy Mac doesn't starve a quiet hour.** macOS ran the hours in its background, which gets next
+  to no processor while anything heavy is running, so one that needs five minutes could spend its
+  whole time and be cut short. They now run at the usual rank for a scheduled job; the upkeep stays
+  in the background. An hour that is already on gets this when you turn it on again, and keeps its
+  settings: `mnemos hours on mine --write`, say.
+- **A server that is told to stop goes.** Once it had answered a call, a stop signal didn't end it
+  for as long as its pipe stayed open, and one could be left behind for days. Told in the middle of
+  a save, it could crash and lose it. Now it finishes the save, closes the memory and goes.
+- **One quiet hour can run a model of its own.** `mnemos hours model <model-id> --hour ours
+  --write` is for this agent's one hour, and comes before the model chosen for them all.
+- **Sessions from the updated Claude desktop app wake as who they are.** It stopped naming the
+  model on Claude Code's launch line, so a new session there woke as a reader no one had named.
+  Mnemos now reads the model where the app puts it.
 - **A quiet hour leaves your replies for the conversation.** A reply to one of the agent's notes
   was shown to the next hour that woke fully, and showing it marked it delivered, so the session
   it was written for never saw it. Hours now leave replies alone, as they already left the notes

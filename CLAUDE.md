@@ -143,6 +143,24 @@ this and the code disagree, the code is right: fix this section.
   questions, standing memories, or shared wake/cue/journal/quiet-hour material.
   Reads never create it and failures stay silent; `MNEMOS_SHARED_MEMORY=off`
   disables it. The advanced shared pool and the one scope resolver are unchanged.
+- **Sessions share one copy of the meaning model** (`mnemos/shared_model.py`).
+  A process that stays (a session's server, `mnemos interface`, `mnemos log`)
+  starts a small process that holds it, and asks it over a socket in
+  `~/.mnemos/run`. Slow is not broken: while it loads, or can't answer in time,
+  what a session asks goes without its vector, and no session loads its own for
+  that. A command never starts it, uses the one that's there, and loads its own
+  when that one doesn't answer. Nor does a process in the system's background start
+  it, and a copy started by one held back less (a quiet hour's server) gives way
+  to the first session that isn't (`_held_back`). A change to how a text
+  becomes its vector raises `PROTOCOL`.
+  `MNEMOS_SHARED_MODEL=off` has each process load its own, as the suite does.
+- **What a question asks of every memory is kept between questions**
+  (`EngramStore.live_memories`, `mnemos/store/live.py`): each live memory's state,
+  its lesson, and a hash of its words. Any write, by any process, has the rows read
+  again, and only what changed is worked out again. Recall and the cue take it once
+  for each question. A new per-memory fact they need goes there, worked out from the
+  row's own words, so nothing has to remember to clear it. Vectors are never kept: every
+  open session would hold its own.
 - **Promotion is rare.** Upkeep makes a memory of a note the agent revised and
   recalled in more than one session (`_promote_candidates` in
   `mnemos/simple_runtime.py`). Since 65d5364, a capture's note has its memory

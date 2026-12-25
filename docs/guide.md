@@ -79,6 +79,12 @@ belief is ever proposed. To add it later, run
 `pip install "mnemos-continuity[embeddings]"` in the same environment, then
 `mnemos embeddings download` once to fetch the model.
 
+Your sessions share one copy of that model. The first to need it starts a small
+process that holds it, about 460 MB, the others ask that one, and it leaves half
+a minute after the last of them has closed. Where one can't be shared (on
+Windows, or with `MNEMOS_SHARED_MODEL=off`), each session loads its own.
+`mnemos doctor` says which it is.
+
 Twelve tools. Local SQLite. No account, no API key, no service of its own.
 Nothing leaves your machine that you haven't been told about: a model provider,
 Gemini embeddings and the cue's judge only if you turn them on, and the quiet
@@ -243,6 +249,74 @@ name: the name outlives the model, and Mnemos still knows which model it runs
 on (its quiet hours run that one). The person's page is titled with the name,
 the memories signed with it are the agent's own, and the agent wakes as
 itself, whatever company made its model.
+
+### When a new version of the model arrives
+
+By default a new version is the same mind. Upgrade from Opus 5.5 to Opus 5.6
+and the agent wakes as itself: the notes, the beliefs and the journal are all
+its own.
+
+A memory can be a lineage instead, where the versions share the record and each
+is its own self along it:
+
+```bash
+mnemos identity versions                         # which this memory is
+mnemos identity versions own-beliefs             # what would change; nothing has
+mnemos identity versions own-beliefs --write     # each version holds its own beliefs
+mnemos identity versions one-mind --write        # back to one mind across versions
+```
+
+Then:
+
+- **The record is every version's.** Memories, handoffs and corrections are
+  shared, and each says who wrote it when that wasn't the reader ("Opus 5.5, 8
+  hours ago"). Any version can put a fact right, under its own name; the old
+  words stay beneath, and what the fact had taught the one who wrote it stays
+  theirs, as a lesson no other version can rewrite.
+- **What you've asked for binds them all**, in the same words, with no
+  version's name on it.
+- **Beliefs belong to the version that formed them.** A new version wakes to
+  them under the other's name, each with where it came from: the last time it
+  proved true, or the memory it grew out of. To hold one, it says it in its own
+  words, which makes a new belief and leaves the first as it was. No version can
+  change or retire another's, a question about someone's own words waits for
+  them, and a belief is only formed signed.
+- **A belief left behind is yours to let go.** While the version that holds it
+  still comes here, ask it. Once there has been no sign of it for a week, in any
+  project, `mnemos forget <belief id>` in your own terminal retires it: kept with
+  its history, and nobody wakes to it any more. One that is no one version's is
+  yours to let go at any time.
+- **Agreeing or disagreeing, both wake to it.** One that takes up another's
+  belief says it in its own words; one that sees it differently says what it sees
+  instead. From then on each has the other's words beside its own, signed, and
+  you see the two side by side on the page.
+- **Each keeps its own journal**, and can read the others'.
+- **Each can go by a name of its own**, in every project. It introduces itself
+  with it once and signs with it from then on, and the others read "Rowan (Opus
+  5.5)". The first to introduce itself with a name keeps it. It's one word in
+  plain letters, and never what a model is called ("Opus", "gpt-5"). Anything
+  else a version signs with gives way to its model id, so a signature is always
+  one version's.
+- **What they signed as one mind is sorted out when you choose.** A name your
+  agent already had goes to the version that has been going by it. What another
+  version signed with it, in a session that had introduced itself by that name,
+  is signed as that version from then on. Where another might have been the one
+  writing and nothing says, it is signed with only what they are all called
+  ("Opus"), and is no one version's. So is a belief no one signed, as none were
+  before October 2026. Each version wakes to such a belief, none can change it,
+  and any can say it in its own words and hold that. A lesson Mnemos drew
+  without signing it is signed by the version whose memories taught it. The
+  command says all of this, and how much of it nothing proves, before it does
+  it.
+- **A reply of yours reaches the one whose note it answers.** Whichever version
+  wakes first reads it, and the one who wrote the note still wakes to it.
+- **Each version can have quiet hours of its own.** The memory's run as whoever
+  has written the most in the last week, so a newcomer's first note doesn't
+  take them. `mnemos hours on all --for <model-id> --write` gives a version its
+  own beside them ([Quiet Hours](#quiet-hours)).
+
+The choice holds for the agent in every project, and is kept in its memory. No
+word already there is changed either way.
 
 ### Codex project and task provenance
 
@@ -604,6 +678,8 @@ mnemos interface                          # all of these for an app, one JSON li
   agent's instead, as with `mnemos remember`. They act only on a memory still
   in use: one archived, or replaced by a correction since, changes nothing and
   says so. Put `--` before the id when the words could begin with a dash.
+  `forget` also takes a belief's id in one case, a belief whose version is gone
+  ([When a new version of the model arrives](#when-a-new-version-of-the-model-arrives)).
 - **Notes go both ways.** The agent leaves you notes with `mnemos_note`.
   `mnemos notes reply` answers one, and `mnemos notes write` leaves the agent
   a note of your own that answers nothing. Either is kept exactly as you gave
@@ -837,7 +913,8 @@ model endpoint your Claude Code is set to use, on that account (SETUP.md,
 maker: the one that wrote most of it, or, for a mind you named that signs with
 its name, the model it last introduced itself with, and it wakes as that name.
 `mnemos hours model <model-id> --write` chooses another for every agent on the
-machine (`life.model` in Mnemos's config; `auto` takes it out), and
+machine (`life.model` in Mnemos's config; `auto` takes it out). With `--hour
+mine`, `ours` or `dream` it's for this agent's one hour, and comes before that.
 `MNEMOS_HOUR_MODEL` does for one run. Nothing is asked of the agent in its own hour. The half hour
 looks at the day's work, and skips a day with none.
 
@@ -869,6 +946,8 @@ mnemos hours on mine --at 09:00 --write        # its own hour, each day at 09:00
 mnemos hours on ours --minutes 20 --write      # our hour, for up to 20 minutes
 mnemos hours on mine --online --write          # let its own hour search and read the web
 mnemos hours off dream --write                 # the dream off; the others stay as they are
+mnemos hours model claude-opus-5-6 --hour ours --write   # our hour alone runs this model
+mnemos hours on all --for claude-opus-5-6 --write        # that version's own hours, beside the others
 mnemos hours keep --write                      # keep them as they are
 mnemos life --hour mine --dry-run              # what an hour would see, running nothing
 mnemos life --hour dream --dry-run             # what tonight's dream would be given
@@ -878,7 +957,17 @@ An hour is `mine`, `ours`, `dream` or `all`. Without `--write`, each says
 what it would change and changes nothing. `mnemos daemon install --hours
 --write` turns all three on at the times they had (`--mine-at`, `--ours-at`
 and `--dream-at` set others), and `mnemos daemon uninstall --hours --write`
-turns all three off; upkeep stays.
+turns them all off; upkeep stays.
+
+Where [each version of a model holds its own
+beliefs](#when-a-new-version-of-the-model-arrives), `--for` gives one version
+hours of its own. Unless you say when, each starts at the usual time, or once
+the others' are over; it stays offline until you let it go online, and has its
+own length. A version's hour looks back to its own last one, opens with its own
+words (`words/<model-id>/my-hour.md` in the studio) and never waits on
+another's. The memory's own hours are then for the others: they run as whoever
+else has written the most lately. Each one runs on your plan, so two versions
+with three hours each use about twice what one does.
 
 #### Codex runs the dream
 
@@ -931,9 +1020,12 @@ An hour works in its studio (`~/.mnemos/studio/<agent>`) and is given no other
 folder unless Mnemos's config names it, in `life.read_dirs`: each folder
 relative to your home or absolute, to read and never to write. An hour stops
 at its time or its token ceiling: 60 minutes and 400,000 tokens for its own,
-30 minutes and 200,000 for the day's work. The config sets them for each kind,
-in `life.minutes` and `life.token_ceiling`; an app that runs an hour sets them
-for that hour, over the config, with `MNEMOS_HOUR_MINUTES` and
+30 minutes and 200,000 for the day's work. One stopped before it kept a journal
+entry or a note doesn't count as having looked: the next looks over the same
+days. Nor does a dream that failed or was stopped use up its questions: those
+it left unanswered are asked in the next. The config sets the ceilings for each
+kind, in `life.minutes` and `life.token_ceiling`; an app that runs an hour sets
+them for that hour, over the config, with `MNEMOS_HOUR_MINUTES` and
 `MNEMOS_HOUR_TOKEN_CEILING`; and `mnemos life --max-minutes` and `--max-tokens`
 set them over both. A setting that isn't a number above zero runs no hour, and
 the hour's record says why. In `~/.mnemos/config.json`:
@@ -1081,6 +1173,7 @@ mnemos bootstrap --agent-name Nova --workspace ~/nova
 mnemos connect openclaw
 mnemos identity diff --soul ./SOUL.md
 mnemos identity accept --divergence 1 --note "Accepted updated self-model"
+mnemos identity versions                 # one mind across versions, or each with its own beliefs
 ```
 
 `identity diff` leaves the agent a continuity note about what it found, unless

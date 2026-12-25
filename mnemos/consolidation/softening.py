@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 import ulid as _ulid_mod
 
 from ..attribution import bind_origin
+from ..authorship import VERSIONS_OWN, memory_names, same_self, versions_key
 from ..core.placeholders import is_templated
 from ..core.types import ConnectionRelation, EngramKind, SourceType
 from ..store.fts import distinctive_terms, fts_words, or_query, overlap
@@ -489,6 +490,17 @@ def _same_words(mine: str, theirs: str) -> bool:
     return bool(plain(mine)) and plain(mine) == plain(theirs)
 
 
+def _told_apart(store: EngramStore, engram: Any) -> dict[str, str] | None:
+    """What a memory's store says about who is who, where each version of a model
+    holds its own beliefs (``authorship.memory_names``); ``None`` anywhere else."""
+    if store.get_meta(versions_key(engram.owner_agent_id), "") != VERSIONS_OWN:
+        return None
+    return memory_names(store.get_meta, {
+        "agent_id": engram.owner_agent_id, "person_id": engram.person_id,
+        "project_scope": engram.project_scope,
+    })
+
+
 def _create_or_reinforce_lesson(
     engram: Any,
     store: EngramStore,
@@ -497,6 +509,7 @@ def _create_or_reinforce_lesson(
     author_model: str = "",
     author_session: str = "",
     origin: dict[str, str] | None = None,
+    shortest: int = 10,
 ) -> str | None:
     """Create or reinforce a lesson engram from the impact of a softened memory.
 
@@ -513,13 +526,17 @@ def _create_or_reinforce_lesson(
     impact (an answer just given through mnemos_reflect); softening, which
     finds the impact later, leaves the model unsigned.
 
+    Where each version of a model holds its own beliefs, what one of them
+    learned is as much its own: the lesson is signed as the memory is, and one
+    that says the same is reused only when it's that version's too.
+
     An explicit ``origin`` preserves a historical snapshot, including gaps.
     With no snapshot, a fresh answer uses the current request.
 
     Returns the lesson engram ID, or None if no lesson was created.
     """
     impact_text = engram.impact
-    if not impact_text or len(impact_text.strip()) < 10:
+    if not impact_text or len(impact_text.strip()) < shortest:
         return None
     if getattr(engram, "author_kind", "unknown") != "agent":
         return None
@@ -535,6 +552,15 @@ def _create_or_reinforce_lesson(
     # every memory carrying the same placeholder reinforced the same "lesson".
     if is_templated(impact_text, getattr(engram, "impact_source", "")):
         return None
+
+    names = _told_apart(store, engram)
+    if names is not None and not (author_model or "").strip():
+        author_model, author_session = engram.author_model, engram.author_session
+
+    def the_writers(lesson: Any) -> bool:
+        if names is None or not (author_model or lesson.author_model):
+            return True
+        return same_self(lesson.author_model, author_model, names)
 
     mine = distinctive_terms(impact_text)
 
@@ -554,7 +580,14 @@ def _create_or_reinforce_lesson(
                      or store.archive_reason(lesson.id) in RECALLABLE_ARCHIVE_REASONS)
                 and _same_words(impact_text, lesson.content)
             ):
-                return lesson.id
+                if the_writers(lesson):
+                    return lesson.id
+                if not lesson.author_model and all(
+                    same_self(taught, author_model, names) for taught in store.taught_by(lesson.id)
+                ):
+                    # Drawn from this one's own memories, before lessons said whose.
+                    store.sign_unsigned(lesson.id, author_model, author_session)
+                    return lesson.id
 
     # Look for a lesson that already says the same thing, by the impact's own
     # distinctive words. Its first six words, common ones included, matched
@@ -578,6 +611,8 @@ def _create_or_reinforce_lesson(
             continue
         if candidate.author_kind != "agent":
             continue  # a tool's "lesson" is not strengthened by the agent's evidence
+        if not the_writers(candidate):
+            continue
         if ("lesson" in candidate.tags or "distilled" in candidate.tags) and _same_words(
             impact_text, candidate.content
         ):

@@ -83,13 +83,21 @@ export function modelLine(model) {
   return kept.join('-') || base;
 }
 export const sameModel = (a, b) => !!modelLine(a) && modelLine(a) === modelLine(b);
-// a signature is the mind's own when it is its model's, or the name it was given (mnemos.companion.export)
+// the model behind a signature: itself, or for a name one version of a model goes by, the model that gave it
+const behind = (model, who) => (who.versionNames || {})[String(model ?? '').trim().toLowerCase()] || model;
+// who signed something, as anyone else would say it: a model's name, and for a version's own name, which one it is
+export const signer = (model, who) => (behind(model, who) === model ? modelName(model) : `${model} (${modelName(behind(model, who))})`);
+// a signature is the mind's own when it is its model's, or a name it was given (mnemos.companion.export)
 const given = (who) => (who.agentName || '').trim().toLowerCase();
-export const ownSignature = (model, who) => !!model && (sameModel(model, who.model) || (!!given(who) && model.trim().toLowerCase() === given(who)));
+export const ownSignature = (model, who) => !!model && (sameModel(behind(model, who), who.model) || (!!given(who) && model.trim().toLowerCase() === given(who)));
+// which version of its model wrote something, where each version holds its own beliefs and that needs saying
+// (mnemos identity versions); '' in every other memory, where all its versions are the one mind the page is about
+export const version = (model, who) => (who.eachVersion && model ? signer(model, who) : '');
+export const sameVersion = (a, b, who) => modelName(behind(a, who)) === modelName(behind(b, who));
 export function signedBy(m, who) {
   if (m.author === 'person') return who.person ? `in ${who.person}’s words` : 'in your words';   // a correction, or a memory kept as theirs
-  if (ownSignature(m.model, who)) return `signed ${who.name}`;
-  if (m.model) return `written by ${modelName(m.model)}, a colleague`;
+  if (ownSignature(m.model, who)) return `signed ${version(m.model, who) || who.name}`;
+  if (m.model) return `written by ${signer(m.model, who)}, a colleague`;
   if (m.author === 'agent') return `written by ${who.name} before memories were signed`;
   return 'no one can say who wrote it';
 }

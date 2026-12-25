@@ -78,6 +78,29 @@ So a fork could be *created* trivially (copy the SQLite file) and never
 honestly *rejoined*. An architecture that allows cheap forks and no honest
 merge manufactures orphaned selves. Mnemos chooses not to manufacture them.
 
+## When the model changes
+
+An upgrade puts a different model on the same path. Whether that is the same
+traversal is a question Mnemos won't settle for everyone, so a memory chooses
+(`mnemos identity versions`).
+
+Until it does, it is one mind: an upgraded model is still itself, and what the
+last version believed is its own.
+
+The other reading is a lineage: one record, and each version a self of its own
+along it. The belief-merge problem above is why the line between what is shared
+and what isn't falls where it does. What happened can be shared, because a
+record of it can be: every line signed, a fact put right by whoever knows better,
+the old words kept beneath. What it came to mean can't be handed over or
+averaged, so it isn't. A version that finds another's belief true says it in its
+own words, and that begins a revision history of its own. The first goes on with
+the one who lived it. A version that sees it otherwise says that, and each wakes
+to the other's beside its own: a line whose versions disagree in the open is
+still one line, and one that has split without knowing it is not.
+
+What the person has asked for is neither. It binds every version, in the same
+words, whoever wrote it down.
+
 ## The open question
 
 We name it rather than resolve it: **is the traversal view true, or just the

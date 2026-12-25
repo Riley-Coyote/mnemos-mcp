@@ -92,6 +92,24 @@ def _legacy(launchd) -> None:
     (folder / state.CHOICE_FILE).write_text('{"choice": "yes"}\n')
 
 
+def test_an_hour_left_in_the_background_comes_out_when_it_is_turned_on_again(launchd, claude, capsys):
+    """Every hour an earlier Mnemos scheduled runs there, and one that is on
+    was otherwise left as it is."""
+    _legacy(launchd)
+    for label in (MINE, OURS):
+        (_agents() / f"{label}.plist").write_bytes(plistlib.dumps({**_plist(label), "ProcessType": "Background"}))
+    assert state.record_hour("nova", "mine", at="08:00", minutes=45, online=True)
+
+    assert _hours("on", "mine", "--write") == 0
+
+    assert "its own hour: scheduled again" in capsys.readouterr().out
+    assert _plist(MINE)["ProcessType"] == "Standard" and _at(MINE) == (8, 0)
+    assert state.hour_settings("nova")["mine"] == {"at": "08:00", "minutes": 45, "online": True}
+    assert _plist(OURS)["ProcessType"] == "Background", "one nobody named stays as it is"
+    assert _hours("on", "mine", "--write") == 0
+    assert "its own hour: already on, as it is" in capsys.readouterr().out
+
+
 # ── The one record ──
 
 
@@ -331,6 +349,62 @@ def test_hours_shows_each_hour_and_how_to_change_them(launchd, claude, capsys):
     assert report["hours"]["dream"]["on"] is False
     assert report["choice"] == "yes" and report["answered_at"]
     assert report["claude"] == str(claude)
+
+
+# ── A model of its own ──
+
+
+def test_one_hour_can_run_a_model_of_its_own(tmp_path, capsys):
+    """Several versions of a model can share a memory, and keep an hour each."""
+    from mnemos import life
+    from mnemos.store.sqlite_store import EngramStore
+
+    five, six = "claude-opus-5-5", "claude-opus-5-6"
+    scope = {"agent_id": "nova", "person_id": "riley", "project_scope": "demo"}
+    db = tmp_path / "memory.db"
+    store = EngramStore(db)
+    store.write_handoff("The harbour ledger balances.", **scope, author_model=five)
+    store.close()
+    here = ["--db-path", str(db), *SCOPE]
+    kinds = ("mine", "ours", "dream")
+
+    def runs():
+        return [life.hour_mind(db, scope, kind=kind)[0] for kind in kinds]
+
+    assert runs() == [five] * 3
+    assert main([*here, "hours", "model", six, "--hour", "ours"]) == 0
+    assert "This is a preview" in capsys.readouterr().out
+    assert state.hour_models("nova") == {}
+
+    assert main([*here, "hours", "model", six, "--hour", "ours", "--write"]) == 0
+    assert f"our hour runs, for nova: {six}" in capsys.readouterr().out
+    assert runs() == [five, six, five]
+    assert state.hour_models("someone-else") == {}, "one agent's hour is every agent's"
+    # It comes before the model chosen for them all, and after the one for a run.
+    assert main([*here, "hours", "model", "claude-sonnet-5-6", "--write"]) == 0
+    assert runs() == ["claude-sonnet-5-6", six, "claude-sonnet-5-6"]
+    assert life.hour_mind(db, scope, kind="ours", environ={"MNEMOS_HOUR_MODEL": five})[0] == five
+    capsys.readouterr()
+    assert main([*here, "hours"]) == 0
+    assert f"Our hour runs {six}; you chose it" in capsys.readouterr().out
+
+    # Changing when it starts leaves whose it is.
+    state.record_hour("nova", "ours", at="20:00")
+    assert state.hour_models("nova") == {"ours": six}
+    assert main([*here, "hours", "model", "auto", "--hour", "ours", "--write"]) == 0
+    assert state.hour_models("nova") == {}
+    assert state.hour_settings("nova")["ours"]["at"] == "20:00"
+
+
+def test_an_hours_own_model_is_named_for_just_one(tmp_path, capsys):
+    from mnemos.store.sqlite_store import EngramStore
+
+    db = tmp_path / "memory.db"
+    EngramStore(db).close()
+    here = ["--db-path", str(db), *SCOPE]
+    assert main([*here, "hours", "model", "claude-opus-5-6", "--hour", "all", "--write"]) != 0
+    assert main([*here, "hours", "model", "claude-opus-5-6", "--hour", "tea", "--write"]) != 0
+    assert state.hour_models("nova") == {}
 
 
 # ── daemon install --hours keeps working, and remembers times ──

@@ -30,6 +30,10 @@ search makes the same load. Nor does a load reach the network another way:
 the Hub libraries are offline while it runs (``_hub_offline``). Downloading
 is one explicit step, ``mnemos embeddings download`` (``download_local_model``).
 
+A process rarely loads it at all: one small process holds it for the whole
+machine, and every session's server asks that one (``mnemos.shared_model``).
+A process loads its own only when there is none to ask.
+
 Recall's meaning index is ``passage_vectors``: each memory recall can return,
 and each handoff, cut into passages (``passages``) with a vector for each, and
 found by its best one. The model reads about 256 tokens, so one vector of a
@@ -58,10 +62,12 @@ import threading
 import time
 import urllib.request
 import urllib.error
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from ..shared_model import NotReady, NotShared, SharedModel, join as join_shared_copy
 
 log = logging.getLogger(__name__)
 
@@ -133,8 +139,6 @@ PASSAGE_LIMIT = 160
 # the lab's prompts (two of them, in one task, traded for two others that
 # did too).
 LENGTH_PENALTY = 0.02
-# Ids asked about in one statement, well under SQLite's variable limit.
-_ID_CHUNK = 400
 
 # The write path (a capture, a correction, a handoff) never waits long on
 # indexing. Each pass it makes may spend about this many seconds on embedding
@@ -624,12 +628,17 @@ def _check_local_deps() -> bool:
     keyword-only setup; installed but broken is a fault, and is logged once
     with its root cause.
     """
-    global _LOCAL_CHECKED
+    global _LOCAL_CHECKED, _HAS_LOCAL, _LOCAL_UNAVAILABLE
     if _LOCAL_CHECKED or _HAS_LOCAL:
         return _HAS_LOCAL
     with _LOCAL_CHECK_LOCK:
         if not (_LOCAL_CHECKED or _HAS_LOCAL):
-            _import_local()
+            if _join_shared(LOCAL_MODEL) is not None:
+                # The machine's one copy loads it: importing it here too, only
+                # to be sure it can be, is most of what sharing saves.
+                _HAS_LOCAL, _LOCAL_UNAVAILABLE = True, None
+            else:
+                _import_local()
             # Marked done only once the answer is known.
             _LOCAL_CHECKED = True
         return _HAS_LOCAL
@@ -659,6 +668,19 @@ def _model_on_this_machine(model_name: str) -> bool:
         return any(snapshot.is_dir() and any(snapshot.iterdir()) for snapshot in snapshots.iterdir())
     except OSError:
         return False
+
+
+def _model_files() -> str:
+    """The folder the local model's files are in, or "" when it can't be told."""
+    named = os.environ.get("SENTENCE_TRANSFORMERS_HOME", "").strip()
+    if named:
+        return named
+    try:
+        from huggingface_hub import constants
+
+        return str(constants.HF_HUB_CACHE)
+    except Exception:
+        return ""
 
 
 def meaning_off(index: Any = None) -> str:
@@ -758,14 +780,18 @@ def _local_import_failed(exc: BaseException) -> None:
     )
 
 
-# The local models this process has loaded, one per name, shared by every
-# index in it. A session's server made two: its runtime's (capture, recall,
+# The local models this process uses, one per name, shared by every index in
+# it: the machine's one copy (``shared_model.SharedModel``), or one it loaded
+# itself. A session's server made two: its runtime's (capture, recall,
 # maintenance) and its cue answerer's, each about 100 MB, so thirty-three
 # servers held thirty-three spare copies. Shared, the runtime's first save
 # finds the model the answerer loaded at startup. A model that failed to load
 # is not kept, so the next asking tries again.
 _SHARED_MODELS: dict[str, Any] = {}
 _SHARED_MODELS_LOCK = threading.Lock()
+# Whether this process has settled on loading its own: asked once, not again
+# by every index it opens.
+_OWN_COPY = False
 # One encode at a time per model: a fast tokenizer is not safe to call from
 # two threads at once ("Already borrowed"), and the runtime and the answerer
 # embed from different threads. An encode takes milliseconds; a batch is a
@@ -774,17 +800,62 @@ _ENCODE_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _shared_local_model(model_name: str) -> Any:
-    """The process's one copy of the local model ``model_name``, loaded the
-    first time it is asked for; a second asking while it loads waits for that
-    load instead of making its own."""
+    """The one ``model_name`` this process uses: the machine's (``_join_shared``),
+    or its own, loaded the first time it is asked for; a second asking while it
+    loads waits for that load instead of making its own."""
+    model = _join_shared(model_name)
+    if model is not None:
+        return model
     with _SHARED_MODELS_LOCK:
         model = _SHARED_MODELS.get(model_name)
         if model is None:
             model = _load_local_model(model_name)
             if model is not None:
                 _SHARED_MODELS[model_name] = model
-                _ENCODE_LOCKS.setdefault(model_name, threading.Lock())
         return model
+
+
+def _join_shared(model_name: str) -> Any:
+    """The model this process already uses, or the machine's one copy
+    (``mnemos.shared_model``), joined now; None when this process is to load
+    its own. Only for the default model, and only where this process could
+    load it too: the package is installed and the model's files are here. So
+    sharing never decides whether there is meaning search, only who loads it."""
+    global _OWN_COPY
+    with _SHARED_MODELS_LOCK:
+        model = _SHARED_MODELS.get(model_name)
+        if model is None and model_name == LOCAL_MODEL and not _OWN_COPY:
+            if _could_load(model_name):
+                model = join_shared_copy(model_name, _model_files())
+            if model is None:
+                _OWN_COPY = True
+            else:
+                _SHARED_MODELS[model_name] = model
+        return model
+
+
+def _could_load(model_name: str) -> bool:
+    """Whether this process could load the local model, as far as can be told
+    without importing it."""
+    import importlib.util
+
+    try:
+        found = all(importlib.util.find_spec(name) is not None for name in ("sentence_transformers", "numpy"))
+    except (ImportError, ValueError):  # a package that isn't whole: the import says how
+        return False
+    return found and _model_on_this_machine(model_name)
+
+
+def load_it_here() -> None:
+    """From now on this process loads the model itself: the machine's shared
+    copy won't answer it any more, or its question is whether it can (``mnemos
+    doctor``, ``mnemos embeddings download``), and the shared copy answering
+    says nothing about that."""
+    global _OWN_COPY
+    with _SHARED_MODELS_LOCK:
+        _OWN_COPY = True
+        for name in [name for name, model in _SHARED_MODELS.items() if isinstance(model, SharedModel)]:
+            del _SHARED_MODELS[name]
 
 
 def _encode_lock(model_name: str) -> threading.Lock:
@@ -801,6 +872,9 @@ class _LocalEmbedder:
         self._model_name = model_name
         self._model: Any = None
         self._dims = 384
+        # The machine's shared copy didn't answer in time: it is loading, or
+        # the machine is too busy. The next asking may find it ready.
+        self.still_loading = False
 
     @property
     def dims(self) -> int:
@@ -819,27 +893,44 @@ class _LocalEmbedder:
             self._model = _shared_local_model(self._model_name)
         return self._model
 
-    def embed(self, text: str) -> list[float] | None:
+    def _encode(self, what: str | list[str], **options: Any) -> Any:
+        """The model's ``encode``, normalized; None without a model. When the
+        machine's shared copy won't answer this process any more, it loads its
+        own and goes on."""
         model = self._get_model()
+        if isinstance(model, SharedModel):
+            self.still_loading = False
+            try:
+                return model.encode(what)  # it takes its own turns
+            except NotReady:
+                self.still_loading = True
+                raise
+            except NotShared as exc:
+                log.warning("This process loads its own copy of the meaning model: %s", exc)
+                # Not loaded, until it is: a load that fails now ends meaning
+                # search here, as a first load that fails does.
+                self._model = None
+                load_it_here()
+                model = self._get_model()
         if model is None:
             return None
         with _encode_lock(self._model_name):
-            vec = model.encode(text, normalize_embeddings=True)
-        return vec.tolist()
+            return model.encode(what, normalize_embeddings=True, **options)
+
+    def embed(self, text: str) -> list[float] | None:
+        vec = self._encode(text)
+        return None if vec is None else vec.tolist()
 
     def batch_embed(self, texts: list[str]) -> list[list[float] | None]:
-        model = self._get_model()
-        if model is None:
-            return [None] * len(texts)
-        with _encode_lock(self._model_name):
-            vecs = model.encode(texts, normalize_embeddings=True, batch_size=32)
-        return [v.tolist() for v in vecs]
+        vecs = self._encode(texts, batch_size=32)
+        return [None] * len(texts) if vecs is None else [v.tolist() for v in vecs]
 
 
 _DOWNLOAD_HINT = "if it was never downloaded, run: mnemos embeddings download"
 
-# Where the local model runs, and on how many threads. Every session's server
-# loads it. Left to choose, it took the GPU on a Mac: 2.2 GB a process against
+# Where the local model runs, and on how many threads, in the one process that
+# holds it for the machine or in one that loads its own. Every session's server
+# loaded it then. Left to choose, it took the GPU on a Mac: 2.2 GB a process against
 # 0.46 GB on the CPU, and about 35 ms a message against 5, with the same
 # vectors (cosine 1.000000 against those stored from the GPU). With fourteen
 # sessions open on one 36 GB machine, the servers held 26 GB, sat in swap
@@ -996,6 +1087,7 @@ def download_local_model(model_name: str = "all-MiniLM-L6-v2") -> str:
     The one step that uses the network, taken only when someone asks for it
     (``mnemos embeddings download``); every other load is local only.
     """
+    load_it_here()
     if not _check_local_deps():
         raise RuntimeError(_LOCAL_UNAVAILABLE or "sentence-transformers is unavailable")
     from sentence_transformers import SentenceTransformer
@@ -1115,6 +1207,27 @@ def _similarities(
         elif dropped is not None:
             dropped.append(i)
     return scored
+
+
+class StoredPassages:
+    """What a search read of its candidates' passages, besides their vectors:
+    how many each has of each text it was cut from (``texts``: ``(item, text
+    hash)`` to the number), and the lesson its lesson passage was cut from
+    (``lessons``: item to hash)."""
+
+    def __init__(self) -> None:
+        self.texts: dict[tuple[str, str], int] = {}
+        self.lessons: dict[str, str] = {}
+
+    def take(self, rows: Iterable[Sequence[Any]]) -> None:
+        """Take down ``(item, vector, dims, part, text hash)`` rows."""
+        texts = self.texts
+        for item_id, _, _, part, digest in rows:
+            if part < LESSON_PART:
+                key = (item_id, digest)
+                texts[key] = texts.get(key, 0) + 1
+            elif part == LESSON_PART:
+                self.lessons[item_id] = digest
 
 
 # --- Main index class ---
@@ -1311,6 +1424,12 @@ class EmbeddingIndex:
     @property
     def available(self) -> bool:
         return self._available
+
+    @property
+    def still_loading(self) -> bool:
+        """Whether the latest embedding failed only because the machine's one
+        copy of the local model isn't ready yet: worth asking again soon."""
+        return bool(getattr(self._embedder, "still_loading", False))
 
     @property
     def network(self) -> bool:
@@ -1631,6 +1750,7 @@ class EmbeddingIndex:
         length_penalty: float | None = None,
         query_vector: Sequence[float] | None = None,
         unusable: dict[str, set[str]] | None = None,
+        stored: StoredPassages | None = None,
         passages_only: bool = False,
         timeout: float | None = None,
     ) -> list[tuple[str, float]]:
@@ -1662,6 +1782,8 @@ class EmbeddingIndex:
         non-finite length): ``"text"`` holds the items with such a text
         passage, ``"lesson"`` those whose lesson passage was one. The coverage
         checks read these verdicts, so they judge a vector as the scorer did.
+        ``stored`` takes down what the search read of each candidate's
+        passages, so those checks needn't read them all again.
 
         With ``passages_only``, a candidate counts by its passages alone: one
         with none is not scored by its whole-text vector, and the
@@ -1688,8 +1810,10 @@ class EmbeddingIndex:
             f"WHERE {_USABLE_PASSAGES} AND item_id IN ({{}})",
             (model, PASSAGE_SCHEME), wanted,
         ) if self._marks_scheme(conn) else []
+        if stored is not None:
+            stored.take(cut)
         now = {item_id: text_hash(text) for item_id, text in (texts or {}).items()}
-        rows = [row for row in cut if row[0] not in now or now[row[0]] == row[4]]
+        rows = [row for row in cut if row[0] not in now or now[row[0]] == row[4]] if now else list(cut)
         passages = len(rows)  # then whole-text vectors, for items with no passage
         without = wanted - {row[0] for row in cut}
         if without and not passages_only:
@@ -1701,8 +1825,11 @@ class EmbeddingIndex:
         best: dict[str, float] = {}
         scored: dict[str, int] = {}
         for item_id, similarity in _similarities(query_values, rows, dropped):
-            scored[item_id] = scored.get(item_id, 0) + 1
-            if similarity > best.get(item_id, -2.0):
+            if item_id not in best:
+                best[item_id], scored[item_id] = similarity, 1
+                continue
+            scored[item_id] += 1
+            if similarity > best[item_id]:
                 best[item_id] = similarity
         if unusable is not None:
             for i in dropped or ():
@@ -1720,12 +1847,13 @@ class EmbeddingIndex:
         return [(item_id, round(best[item_id], 4)) for item_id in ranked[:k]]
 
     def searchable(
-        self, ids: Collection[str], *, texts: Mapping[str, str],
-        unusable: Mapping[str, Collection[str]],
+        self, now: Mapping[str, str], *, text_of: Callable[[str], str],
+        unusable: Mapping[str, Collection[str]], stored: StoredPassages,
     ) -> set[str]:
-        """Which of ``ids`` meaning can find in full now: items whose passages
-        from this model, cut by this scheme or a newer one, were cut from the
-        words ``texts`` gives for them now (the same hash), read all of them,
+        """Which items meaning can find in full now, of those ``now`` gives the
+        hash of the words of (``text_hash``): items whose passages from this
+        model, cut by this scheme or a newer one (``stored``, what the search
+        read), were cut from those words (the same hash), read all of them,
         and could all be used. An item with more passages than
         ``PASSAGE_LIMIT`` has a tail no vector reads (``passages_cut_short``);
         one with a passage the scorer couldn't use (``unusable["text"]``,
@@ -1737,25 +1865,16 @@ class EmbeddingIndex:
         full-text index changed; its vectors wait for the next pass), or a
         store indexed by another model has nothing to find it by, or only its
         old words. A whole-text vector from capture holds no hash, so it
-        can't show it was made from the words there now, and doesn't count;
-        nor does an item ``texts`` gives no words for. Reads only; embeds
-        nothing."""
-        if not self._available or not self._embedder or not ids:
+        can't show it was made from the words there now, and doesn't count.
+        ``text_of`` gives an item's words, asked only of the few with as many
+        passages as one may have. Embeds nothing."""
+        if not self._available or not self._embedder:
             return set()
-        conn = self._existing_conn()
-        if conn is None or not self._marks_scheme(conn):
-            return set()
-        now = {item_id: text_hash(texts[item_id]) for item_id in set(ids) if item_id in texts}
         found: set[str] = set()
-        for item_id, digest, count in self._rows_for(
-            conn, "SELECT item_id, text_hash, COUNT(*) FROM passage_vectors "
-            f"WHERE {_USABLE_PASSAGES} AND part < ? AND item_id IN ({{}}) "
-            "GROUP BY item_id, text_hash",
-            (self._embedder.model_name, PASSAGE_SCHEME, LESSON_PART), set(now),
-        ):
-            if digest != now[item_id]:
+        for (item_id, digest), count in stored.texts.items():
+            if digest != now.get(item_id):
                 continue  # cut from other words: a correction since, say
-            if count >= PASSAGE_LIMIT and passages_cut_short(texts[item_id]):
+            if count >= PASSAGE_LIMIT and passages_cut_short(text_of(item_id)):
                 continue  # its tail has no vector
             if item_id in unusable.get("text", ()):
                 continue  # a passage no search could use counts as missing
@@ -1764,20 +1883,20 @@ class EmbeddingIndex:
 
     def lessons_searchable(
         self, lessons: Mapping[str, str], *, unusable: Mapping[str, Collection[str]],
+        stored: StoredPassages,
     ) -> set[str]:
         """Which of ``lessons`` (memory id to the lesson's words now) meaning
         can find by the lesson itself: a lesson passage (``LESSON_PART``) from
-        this model, cut by this scheme or a newer one, from these words, that
-        the scorer could use (not in ``unusable["lesson"]``). A memory's other
+        this model, cut by this scheme or a newer one (``stored``, what the
+        search read), from these words, that the scorer could use (not in ``unusable["lesson"]``). A memory's other
         passages say nothing about its lesson's: written after the capture,
-        the lesson waits for its own. Reads only."""
-        if not self._available or not self._embedder or not lessons:
+        the lesson waits for its own."""
+        if not self._available or not self._embedder:
             return set()
-        stored = self.lesson_hashes(lessons)
         dropped = unusable.get("lesson", ())
         return {
-            item_id for item_id, lesson in lessons.items()
-            if stored.get(item_id) is not None and stored[item_id] == _lesson_hash(lesson)
+            item_id for item_id, digest in stored.lessons.items()
+            if item_id in lessons and digest == _lesson_hash(lessons[item_id])
             and item_id not in dropped
         }
 
@@ -1785,21 +1904,18 @@ class EmbeddingIndex:
     def _rows_for(
         conn: sqlite3.Connection, sql: str, params: tuple[Any, ...], ids: Collection[str],
     ) -> list[tuple[Any, ...]]:
-        """``sql``'s rows for ``ids`` (its ``params`` first), asked in chunks;
-        none when the table was never created here."""
-        rows: list[tuple[Any, ...]] = []
-        ordered = sorted(ids)
-        for start in range(0, len(ordered), _ID_CHUNK):
-            chunk = ordered[start:start + _ID_CHUNK]
-            try:
-                rows.extend(
-                    tuple(row) for row in conn.execute(
-                        sql.format(", ".join("?" for _ in chunk)), (*params, *chunk),
-                    ).fetchall()
-                )
-            except sqlite3.OperationalError:
-                return rows
-        return rows
+        """``sql``'s rows for ``ids`` (its ``params`` first), its ``{}`` standing
+        for them; none when the table was never created here. One statement
+        and plain tuples: recall reads every live memory's vectors this way on
+        every question, some 20,000 rows on a store of 3,600 memories."""
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        try:
+            return cursor.execute(
+                sql.format("SELECT value FROM json_each(?)"), (*params, json.dumps(sorted(ids))),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
 
     def passage_hashes(self, item_ids: Iterable[str]) -> dict[str, str]:
         """For each of ``item_ids`` with passages from this model, cut by this
