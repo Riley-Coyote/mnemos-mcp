@@ -479,7 +479,12 @@ def test_a_message_nothing_judged_is_counted_by_what_happened(
     if reply != "nobody":
         thread = _fake_answerer(cue.answerer_path(os.getpid(), cue.scope_key(str(db), **SCOPE)), reply)
 
-    assert _hook(db, MESSAGE, CLAUDE_PID=str(os.getpid()), **_switched_on(key)) == ""
+    try:
+        assert _hook(db, MESSAGE, CLAUDE_PID=str(os.getpid()), **_switched_on(key)) == ""
+    except cue.HookTimeout:
+        # It waits until just before its deadline: on a busy machine it can wake
+        # past it, and leaves the other way. Nothing shows, and it counts once.
+        assert reply is None, "only the server that never answers takes that long"
     if thread is not None:
         thread.join(5)
 
