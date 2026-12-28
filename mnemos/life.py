@@ -372,7 +372,7 @@ UNREACHED = (
 # hour with a shell never runs without (``_files_and_command``).
 UNFENCED = (
     "Its own hour has a shell, and runs only where Claude Code can fence it in. "
-    "On Linux that takes bubblewrap and socat: install both, and the next one runs."
+    "On Linux that takes bubblewrap and socat. Once what stopped it here is fixed, the next one runs."
 )
 
 
@@ -535,11 +535,11 @@ def _unreached(engine, env) -> str:
     return UNREACHED
 
 
-def _unfenced(kind, reason) -> str:
+def _unfenced(kind, stderr) -> str:
     """The line a failed hour adds when Claude Code refused to start because
     its sandbox couldn't (``UNFENCED``), else ``""``. Claude Code says it on
-    stderr before the first turn, and exits."""
-    return UNFENCED if kind == "mine" and "sandbox" in reason and "unavailable" in reason else ""
+    ``stderr`` before the first turn, and exits."""
+    return UNFENCED if kind == "mine" and "sandbox required but unavailable" in stderr else ""
 
 
 def _names(store, scope) -> dict[str, str]:
@@ -1428,7 +1428,9 @@ def _watch(cmd, studio, env, folder, prompt, max_seconds, max_tokens, hour=HOUR_
         if result is not None and result.get("is_error"):
             reason = "The session ended with an error: " + _line(str(result.get("result", ""))) + "; " + reason
     elif result is not None and result.get("is_error"):
-        status, reason = "failed", "The session ended with an error: " + _line(str(result.get("result", "")))
+        # One that never started says why on stderr alone: its result is empty.
+        said = _line(str(result.get("result") or "")) or (folder / "stderr.txt").read_text()[-400:].strip()
+        status, reason = "failed", "The session ended with an error: " + said
     elif result is not None:
         status, reason = "done", ""
     elif rc != 0:
@@ -1926,7 +1928,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
                 record.update(outcome)
                 if record["status"] == "failed" and _unreached(model, env):
                     record["reason"] = (record["reason"] + " " + UNREACHED).strip()
-                if record["status"] == "failed" and _unfenced(kind, record["reason"]):
+                if record["status"] == "failed" and _unfenced(kind, (folder / "stderr.txt").read_text()):
                     record["reason"] = (record["reason"] + " " + UNFENCED).strip()
             if guarded:
                 writer = EngramStore(store)

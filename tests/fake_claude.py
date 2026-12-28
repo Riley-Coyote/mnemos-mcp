@@ -67,10 +67,17 @@ def assistant(seen=reported, used=usage):
 
 
 if scenario == 'no_sandbox':
-    # Claude Code 2.1.319 on Linux without socat, asked to stop rather than run
-    # its commands unsandboxed (sandbox.failIfUnavailable).
-    print('Error: sandbox required but unavailable: socat not installed. '
-          'Refusing to start without a working sandbox.', file=sys.stderr, flush=True)
+    # Claude Code 2.1.352 on Linux without socat, asked to stop rather than run
+    # its commands unsandboxed (sandbox.failIfUnavailable), as GitHub's Linux
+    # machine recorded it: the reason on stderr, and a result with no words.
+    missing = ('sandbox required but unavailable: sandbox is enabled but dependencies are missing: '
+               'socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see '
+               'https://code.claude.com/docs/en/sandboxing')
+    print('Error: ' + missing, file=sys.stderr, flush=True)
+    emit({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True, 'num_turns': 0,
+          'usage': {'input_tokens': 0, 'output_tokens': 0},
+          'errors': [missing.capitalize() + '. Set sandbox.failIfUnavailable=false to allow unsandboxed execution.'],
+          'startup_failure_reason': 'sandbox_required_unavailable'})
     sys.exit(1)
 if scenario == 'crash':
     print('boom', file=sys.stderr, flush=True)

@@ -281,8 +281,10 @@ def test_an_hour_that_cant_be_fenced_in_says_what_it_needs(db, monkeypatch):
     record = run(db)
 
     assert record['status'] == 'failed'
+    # What Claude Code said is missing, whole, then what the hour needs.
     assert 'sandbox required but unavailable' in record['reason']
-    assert record['reason'].endswith('install both, and the next one runs.')
+    assert 'socat not installed · install missing tools (e.g. apt install bubblewrap socat)' in record['reason']
+    assert record['reason'].endswith('Once what stopped it here is fixed, the next one runs.')
     assert record['journal_ids'] == []
 
 
