@@ -64,6 +64,28 @@ def _hours_since(timestamp: str) -> float:
     return (datetime.now(timezone.utc) - then).total_seconds() / 3600.0
 
 
+def _withdrawn(store: EngramStore, memory_id: str) -> bool:
+    """Whether a memory was closed on purpose, forgotten or replaced by a
+    correction, or is gone. One that only faded into the archive wasn't."""
+    row = store._get_conn().execute("SELECT state FROM engrams WHERE id = ?", (memory_id,)).fetchone()
+    return row is None or (
+        row[0] == "archived" and store.archive_reason(memory_id) not in RECALLABLE_ARCHIVE_REASONS
+    )
+
+
+def _save_in_use(store: EngramStore, engram: Any) -> bool:
+    """Save a memory a pass read a while ago, unless it has gone into the
+    archive since: the pass's copy says it is active, and saving that would
+    bring back what the person forgot. Checked and saved in one transaction."""
+    with store.transaction() as conn:
+        if conn.execute(
+            "SELECT 1 FROM engrams WHERE id = ? AND state != 'archived'", (engram.id,),
+        ).fetchone() is None:
+            return False
+        store.save_engram(engram)
+    return True
+
+
 def _teach(
     engram: Any,
     store: EngramStore,
@@ -111,7 +133,7 @@ def _teach(
             )
             changed = True
     if changed:
-        store.save_engram(engram)
+        _save_in_use(store, engram)
 
 
 def run_softening_pass(
@@ -283,7 +305,8 @@ def run_softening_pass(
             # Saved only when its words changed. Saving the others, unchanged,
             # rewrote about 570 memories whole every cycle on a real store,
             # each with its word index entry and every link.
-            store.save_engram(engram)
+            if not _save_in_use(store, engram):
+                candidate = None
 
         total_res_after += engram.resolution
         # Only a memory whose wording actually changed was softened. Counting
@@ -605,6 +628,25 @@ def _create_or_reinforce_lesson(
     except Exception:
         existing = []
 
+    # The memory may have been forgotten, or replaced by a correction, since the
+    # pass read it: then it teaches nothing. Checked in the transaction that
+    # writes, so a forget comes wholly before the lesson (and there is none) or
+    # wholly after it (and takes the lesson with it).
+    with store.transaction():
+        if _withdrawn(store, engram.id):
+            return None
+        return _file_lesson(
+            engram, impact_text, existing, the_writers, store, stats,
+            author_model=author_model, author_session=author_session, origin=origin,
+        )
+
+
+def _file_lesson(
+    engram: Any, impact_text: str, existing: list, the_writers: Any, store: EngramStore, stats: dict,
+    *, author_model: str | None, author_session: str | None, origin: dict | None,
+) -> str:
+    """Strengthen the lesson among ``existing`` that already says this, or
+    write a new one, and link the memory to it. Returns the lesson's id."""
     # Check if any existing engram is a lesson that says the same thing
     for candidate in existing:
         if candidate.id == engram.id:
@@ -621,7 +663,8 @@ def _create_or_reinforce_lesson(
             # lessons nobody had been shown look like the most-read memories.
             candidate.strength = min(1.0, candidate.strength + 0.1)
             candidate.stability = min(1.0, candidate.stability + 0.05)
-            store.save_engram(candidate)
+            if not _save_in_use(store, candidate):
+                continue
             # A second experience teaching the same lesson must also be
             # linked to it, or the lesson's evidence stays invisible.
             _link_distillation(engram, candidate.id, store)
@@ -682,7 +725,8 @@ def _link_distillation(engram: Any, lesson_id: str, store: EngramStore) -> None:
         strength=0.9,
         formed_by="softening",
     )
-    store.save_engram(engram)
+    # Only the link: the rest of the memory may have changed since it was read.
+    store.save_connection(engram.id, engram.connections[-1])
 
 
 #: Exact tails `_rule_based_soften` produces. Provenance cannot tell a
@@ -747,7 +791,7 @@ def repair_rule_based_softening(
             engram.resolution, getattr(snapshot, "resolution_at_version", 1.0) or 1.0
         )
         engram.add_version(reason="repair_rule_based_softening")
-        store.save_engram(engram)
+        _save_in_use(store, engram)
 
     return restored
 

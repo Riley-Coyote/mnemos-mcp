@@ -3969,8 +3969,8 @@ class MnemosRuntime:
         enqueued = 0
         for engram_id in waiting[:limit]:
             engram = self._store.get_engram(engram_id)
-            if engram is None:
-                continue
+            if engram is None or engram.state == "archived":
+                continue  # forgotten, replaced or gone since the pass read it
             # A plain "what did this change?" may already be pending from
             # when the memory was captured. Now that it is actually fading,
             # the lesson question subsumes it — asking both is asking twice.

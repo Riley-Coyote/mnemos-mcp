@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-- **A memory you forget stays forgotten during linking and decay.** If you forget a
-  memory while upkeep is running, the pass can no longer bring it back or mark it
-  as recoverable. You can still recover memories that faded naturally by ID.
-  Restart servers and workers together so older passes stop. This change cannot
-  repair past withdrawals. Maintenance rule 30 raises the store minimum from 29.
-  Rolling back the executable leaves that minimum in place.
+- **A memory you forget during upkeep stays forgotten.** Upkeep reads your memories, then works
+  through them, and saved some of them whole from what it had read. One you forgot or corrected in
+  between came back, or was marked as only faded. Now every step checks first: linking, fading, the
+  softening of old words, and the lessons drawn from them. A memory you've withdrawn teaches nothing,
+  and the agent isn't asked about it. What faded on its own can still be brought back by its id.
+  Restart your sessions and workers together, so no older pass is still running. A memory that already
+  came back this way has to be forgotten again. Maintenance rule 30: once a store has been opened by
+  this version, older ones leave its upkeep alone. (#39, by @quippy-dev)
 - **Each version of a model can hold its own beliefs.** A new Opus woke in the memory the last one
   had been keeping, was handed its beliefs as "what i've come to see", and took its quiet hours
   with one signed note. That's right for a mind that is itself across versions, which every
