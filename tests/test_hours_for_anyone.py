@@ -339,6 +339,10 @@ def _files(root: Path, *, outside: Path) -> dict[Path, tuple]:
     return seen
 
 
+# What no hour may read wherever it is, rather than under a home (tests/test_life.py).
+ANYWHERE = ('Read(//**/.env', 'Read(//proc/')
+
+
 def test_everything_an_hour_writes_stays_under_the_home_it_runs_with(tmp_path):
     """A host app runs an hour with a HOME of its own (Ghost's test copy:
     …/Ghost Test/Home), from a folder of its own: the hour's record, its
@@ -395,7 +399,7 @@ def test_everything_an_hour_writes_stays_under_the_home_it_runs_with(tmp_path):
     account = Path(pwd.getpwuid(os.getuid()).pw_dir)
     assert account != host_home
     deny = json.loads((folder / 'settings.json').read_text())['permissions']['deny']
-    secrets = [rule for rule in deny if rule.startswith('Read(/') and '**/.env' not in rule]
+    secrets = [rule for rule in deny if rule.startswith('Read(/') and not rule.startswith(ANYWHERE)]
     # Then the settings of the login it pays with, where an endpoint's key is kept.
     login = host_home / '.claude-ghost'
     assert secrets == [f'Read(/{base / name}{tail})' for name in SECRET_PATHS
@@ -508,7 +512,7 @@ def test_an_hour_in_the_accounts_own_home_denies_its_secrets_once(db, home):
     record = run(db)
 
     deny = json.loads((hour_folder(home, record) / 'settings.json').read_text())['permissions']['deny']
-    secrets = [rule for rule in deny if rule.startswith('Read(/') and '**/.env' not in rule]
+    secrets = [rule for rule in deny if rule.startswith('Read(/') and not rule.startswith(ANYWHERE)]
     assert secrets == [f'Read(/{home / name}{tail})' for name in life.SECRET_PATHS for tail in ('', '/**')]
 
 
