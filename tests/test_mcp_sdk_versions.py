@@ -85,6 +85,56 @@ def test_a_client_wakes_saves_and_recalls_and_mnemos_knows_its_name(monkeypatch,
         runtime.close()
 
 
+def test_write_tools_accept_alternate_words_without_advertising_them(monkeypatch):
+    from unittest.mock import Mock
+
+    from mnemos import simple_mcp
+
+    runtime = Mock()
+    monkeypatch.setattr(simple_mcp, "_get_runtime", lambda: runtime)
+    cases = [
+        ("capture", "content", "text", {}),
+        ("correct", "correction", "text", {}),
+        ("correct", "correction", "content", {}),
+        ("handoff", "text", "content", {}),
+        ("journal", "text", "content", {}),
+        ("note", "text", "content", {"kind": "noticed"}),
+        ("reflect", "text", "content", {"target_id": "example"}),
+    ]
+
+    async def session():
+        async with _client(simple_mcp.simple_mcp, "write-alias-check") as client:
+            tools = {t.name: t.model_dump(by_alias=True)["inputSchema"]
+                     for t in (await client.list_tools()).tools}
+            for method, canonical, alias, other in cases:
+                name = "mnemos_" + method
+                assert canonical in tools[name]["properties"]
+                assert alias not in tools[name]["properties"]
+                write = getattr(runtime, method)
+                write.return_value = "saved"
+                write.reset_mock()
+                result = await client.call_tool(name, {alias: "The ferry moved.", **other})
+                assert not _failed(result), _text(result)
+                write.assert_called_once()
+                args, kwargs = write.call_args
+                assert (args[0] if args else kwargs[canonical]) == "The ferry moved."
+
+            runtime.capture.reset_mock()
+            missing = await client.call_tool("mnemos_capture", {})
+            assert _failed(missing)
+            runtime.capture.assert_not_called()
+            both = await client.call_tool("mnemos_capture", {"content": "Canonical", "text": "Alias"})
+            assert not _failed(both), _text(both)
+            runtime.capture.assert_called_once()
+            assert runtime.capture.call_args.kwargs["content"] == "Canonical"
+            runtime.journal.reset_mock()
+            read = await client.call_tool("mnemos_journal", {})
+            assert not _failed(read), _text(read)
+            assert runtime.journal.call_args.args == ("",)
+
+    anyio.run(session)
+
+
 def test_mcp_thread_metadata_keeps_parallel_handoffs_separate(monkeypatch, tmp_path):
     """The wire ids, not agent-supplied arguments, separate two tasks."""
     from mnemos import simple_mcp
