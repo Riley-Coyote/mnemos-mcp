@@ -53,6 +53,25 @@ def _runtime(db):
     return MnemosRuntime(db_path=db, agent_id="t", person_id="p", project_scope="g")
 
 
+def test_direct_recall_distinguishes_a_lesson_from_a_persons_correction(db):
+    rt = _runtime(db)
+    try:
+        old = rt.capture("Kit avoids flying.", impact="Exclude flights.", signed_as="Rowan")
+        first = old.split("Memory ID: ", 1)[1].split()[0]
+        assert "What it changed: Exclude flights." in rt.recall(query=first)
+        new = rt.correct_memory(first, "I now prefer the fastest trip, including flights.", person=True)["id"]
+    finally:
+        rt.close()
+    rt = _runtime(db)
+    try:
+        shown = rt.recall(query=new)
+        assert "I now prefer the fastest trip" in shown and "Exclude flights." in shown
+        assert "Saved impact (agent)" in shown and "may predate this correction" in shown
+        assert "Kit avoids flying" not in shown and "What it changed:" not in shown
+    finally:
+        rt.close()
+
+
 def _live(db, words):
     """(impact, impact_source) of the one live memory containing ``words``.
 
