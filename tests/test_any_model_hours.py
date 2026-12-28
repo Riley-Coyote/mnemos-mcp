@@ -242,9 +242,9 @@ def test_the_endpoint_in_claude_codes_settings_reaches_the_hour_and_its_key_is_w
     assert KEY not in (home / '.mnemos/hours/claude-code/hours.jsonl').read_text()
     # The key is unset before every command the hour's shell runs.
     settings = json.loads((folder / 'settings.json').read_text())
-    assert settings['sandbox']['credentials'] == {'envVars': [
+    assert settings['sandbox']['credentials']['envVars'][:3] == [
         {'name': 'ANTHROPIC_AUTH_TOKEN', 'mode': 'deny'}, {'name': 'ANTHROPIC_API_KEY', 'mode': 'deny'},
-        {'name': 'ANTHROPIC_CUSTOM_HEADERS', 'mode': 'deny'}]}
+        {'name': 'ANTHROPIC_CUSTOM_HEADERS', 'mode': 'deny'}]
     assert settings['sandbox']['allowUnsandboxedCommands'] is False
 
 

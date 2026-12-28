@@ -150,7 +150,17 @@ settings it takes only the endpoint's variables in their `env` block
 environment doesn't set them. The key reaches the claude process and nothing
 else: it isn't written into the hour's files or its record, and Claude Code
 unsets it before every command the hour's shell runs
-(`sandbox.credentials`). Claude Code settings left in
+(`sandbox.credentials`).
+
+**Its shell.** Only its own hour has one, and only inside Claude Code's
+sandbox, which keeps its commands off the network and its writes in its studio.
+Where the sandbox can't start, the hour doesn't either, and its record says
+why: on Linux it needs `bubblewrap` and `socat`. The hour isn't given your ssh
+and gpg agents, nor the variables in your environment that name a token, a
+password or a key (unless your Claude Code signs in with them, through a cloud),
+and its shell sees only the few it needs, such as `PATH` and `HOME`.
+
+Claude Code settings left in
 the agent's studio are moved aside, into the hour's record, before each hour
 starts, and the hour may not write any. It may not read the keys and
 credentials (`~/.ssh`, `~/.aws`, `.env` files and the like) in the home it

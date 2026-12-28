@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **An hour with a shell only runs fenced in.** An agent's own hour has a shell, and Mnemos relies on
+  Claude Code's sandbox to keep it off the network and in its studio. On Linux without `bubblewrap`
+  or `socat` that sandbox can't start, and Claude Code went on without it, saying so only where no
+  one looked. The hour now doesn't start there, and its record says what to install. If your agent
+  has its own hour on Linux, update. On a Mac the sandbox is built in, and this didn't happen.
+- **Your keys stay out of the hours.** An hour was given the whole environment it was started from.
+  Now it isn't given your ssh and gpg agents, or variables that name a token, a password or a key,
+  and its shell sees only the few it needs. Hours on a schedule start with almost none of these; one
+  started by hand, or by an app, had whatever you had. (Reported privately, with the fix, by
+  eldritch-fool and their Claude.)
 - **A memory you forget during upkeep stays forgotten.** Upkeep reads your memories, then works
   through them, and saved some of them whole from what it had read. One you forgot or corrected in
   between came back, or was marked as only faded. Now every step checks first: linking, fading, the

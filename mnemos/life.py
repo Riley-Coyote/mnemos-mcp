@@ -137,6 +137,9 @@ SECRET_PATHS = (
 # aside, into the hour's own folder (``_set_aside``): nothing the agent writes
 # configures Claude Code for its next hour, whose hooks run outside the sandbox.
 STUDIO_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
+# These say plainly what an hour's shell isn't for, and stop the plain form of
+# it. They match how a command begins, so they are no wall: that is the sandbox,
+# which an hour with a shell never runs without (``_files_and_command``).
 BASH_DENY = (
     "Bash(git push:*)", "Bash(git remote:*)", "Bash(gh:*)", "Bash(curl:*)", "Bash(wget:*)",
     "Bash(ssh:*)", "Bash(scp:*)", "Bash(rsync:*)", "Bash(open:*)", "Bash(osascript:*)",
@@ -365,6 +368,14 @@ UNREACHED = (
 )
 
 
+# What a failed hour adds when Claude Code couldn't start its sandbox, which an
+# hour with a shell never runs without (``_files_and_command``).
+UNFENCED = (
+    "Its own hour has a shell, and runs only where Claude Code can fence it in. "
+    "On Linux that takes bubblewrap and socat: install both, and the next one runs."
+)
+
+
 def _declared_name(store, scope) -> str:
     """The name the mind goes by in this memory (``mnemos_introduce``'s
     agent_name, kept under the scope's ``agent_name``), or ``""``."""
@@ -522,6 +533,13 @@ def _unreached(engine, env) -> str:
     if is_claude(engine) or custom_endpoint(env.get("ANTHROPIC_BASE_URL", "")):
         return ""
     return UNREACHED
+
+
+def _unfenced(kind, reason) -> str:
+    """The line a failed hour adds when Claude Code refused to start because
+    its sandbox couldn't (``UNFENCED``), else ``""``. Claude Code says it on
+    stderr before the first turn, and exits."""
+    return UNFENCED if kind == "mine" and "sandbox" in reason and "unavailable" in reason else ""
 
 
 def _names(store, scope) -> dict[str, str]:
@@ -1035,6 +1053,62 @@ HOUR_SERVER_ENV = (
 )
 
 
+# What the hour's claude process is never given: the way to the person's own
+# keys (their ssh and gpg agents, their desktop's keyring) ...
+AGENT_SOCKETS = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO", "DBUS_SESSION_BUS_ADDRESS")
+# ... and any other variable that names a secret, unless Claude Code or Mnemos
+# goes by it (``_hour_keeps``). An hour that can read the web can also send
+# what it reads, and no one is watching it.
+_NAMES_A_SECRET = re.compile(
+    r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|(?:^|_)(?:KEY|PAT|AUTH)$",
+    re.IGNORECASE,
+)
+_OWN_ENV = ("ANTHROPIC_", "CLAUDE_", "MNEMOS_", "MAX_")
+# A Claude Code that reaches its model through a cloud (``CLAUDE_CODE_USE_BEDROCK``
+# and the like) signs in with that cloud's own credentials.
+_CLOUD_ENV = ("AWS_", "GOOGLE_", "GCLOUD_", "CLOUDSDK_", "AZURE_")
+# What the hour's shell is given of that process's environment. Every other
+# variable is unset before each command it runs: a secret can have any name, so
+# the shell gets what is known to be none rather than all but what looks like one.
+SHELL_ENV = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "LANG", "LANGUAGE", "TERM", "COLORTERM", "TZ",
+    "TMPDIR", "TMP", "TEMP",
+    # How Mnemos's own commands know the agent is typing, not the person.
+    "AI_AGENT",
+    # The sandbox sets these itself, to its own proxy.
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+)
+_SHELL_ENV_PREFIXES = ("LC_", "XDG_", "MNEMOS_", "CLAUDE")
+# The only names a settings file can unset.
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _hour_keeps(name: str, environ) -> bool:
+    """Whether the hour's claude process is given ``name`` from the
+    environment it was started in."""
+    if name in AGENT_SOCKETS or not _ENV_NAME.fullmatch(name):
+        return False
+    if name.startswith(_OWN_ENV) or not _NAMES_A_SECRET.search(name):
+        return True
+    through_a_cloud = any(key.startswith("CLAUDE_CODE_USE_") and str(value).strip().lower() not in ("", "0", "false")
+                          for key, value in environ.items())
+    return through_a_cloud and name.startswith(_CLOUD_ENV)
+
+
+def _kept_from_the_shell(environ=None) -> list[str]:
+    """The variables unset before every command the hour's shell runs: the
+    endpoint's keys, always, and everything in the hour's environment but
+    what the shell needs (``SHELL_ENV``)."""
+    environ = os.environ if environ is None else environ
+    return [*ENDPOINT_KEYS, *sorted(
+        name for name in environ
+        if name not in ENDPOINT_KEYS and _ENV_NAME.fullmatch(name) and not (
+            name in SHELL_ENV
+            or (name.startswith(_SHELL_ENV_PREFIXES) and not _NAMES_A_SECRET.search(name))
+        )
+    )]
+
+
 def _server_env(hour_id, environ=None) -> dict[str, str]:
     """The "env" of the hour's memory server in its mcp.json: the hour's id,
     and each of HOUR_SERVER_ENV the hour's environment sets. An MCP client
@@ -1099,7 +1173,8 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
     secrets.extend(path for path in (login, login.with_name("settings.local.json")) if path not in secrets)
     for path in secrets:
         deny.extend([f"Read(/{path})", f"Read(/{path}/**)"])
-    deny.extend(["Read(//**/.env)", "Read(//**/.env.*)"])
+    # /proc holds a process's whole environment on Linux, this one's too.
+    deny.extend(["Read(//**/.env)", "Read(//**/.env.*)", "Read(//proc/**/environ)"])
     if kind == "mine":
         deny.extend(BASH_DENY)
     if kind == "dream":
@@ -1120,9 +1195,14 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
         # The endpoint's key reaches the claude process (``endpoint_env``),
         # never a command the agent's shell runs: Claude Code unsets these
         # before each sandboxed command, and every command here is sandboxed.
+        # Where the sandbox can't start (Linux without bubblewrap or socat),
+        # Claude Code would warn on stderr and run them all without it: an hour
+        # that has a shell doesn't start then. One without a shell runs.
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True,
                     "allowUnsandboxedCommands": False,
-                    "credentials": {"envVars": [{"name": name, "mode": "deny"} for name in ENDPOINT_KEYS]}},
+                    "failIfUnavailable": "Bash" in named.split(","),
+                    "credentials": {"envVars": [
+                        {"name": name, "mode": "deny"} for name in _kept_from_the_shell(environ)]}},
     }
     # The hour loads none of the person's own Claude Code settings (their user
     # and local settings, whose hooks, another Mnemos's among them, would run
@@ -1497,14 +1577,16 @@ def _codex_env(hour_id, config_dir, engine, identity, environ=None) -> dict[str,
 
 
 def _hour_env(hour_id, config_dir, engine, identity, environ=None) -> dict[str, str]:
-    """The environment of the hour's claude process: this one's, the hour's
+    """The environment of the hour's claude process: this one's, less the
+    person's own keys and the way to them (``_hour_keeps``), the hour's
     id, the Claude login the hours use (``config_dir``), the endpoint it
     reaches its model through (``endpoint_env``: this environment's own
     first), and, for a mind that signs with its name, MNEMOS_AGENT_MODEL set
     to it unless the operator set one: Mnemos's SessionStart hook reads it
     first, so the hour wakes as itself and not as a guest, and its memory
     server (``_server_env``) signs its writes with it."""
-    env = dict(os.environ if environ is None else environ)
+    source = os.environ if environ is None else environ
+    env = {name: value for name, value in source.items() if _hour_keeps(name, source)}
     env["MNEMOS_HOUR_ID"] = hour_id
     if config_dir is not None:
         env["CLAUDE_CONFIG_DIR"] = str(Path(config_dir).expanduser())
@@ -1844,6 +1926,8 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
                 record.update(outcome)
                 if record["status"] == "failed" and _unreached(model, env):
                     record["reason"] = (record["reason"] + " " + UNREACHED).strip()
+                if record["status"] == "failed" and _unfenced(kind, record["reason"]):
+                    record["reason"] = (record["reason"] + " " + UNFENCED).strip()
             if guarded:
                 writer = EngramStore(store)
                 try:

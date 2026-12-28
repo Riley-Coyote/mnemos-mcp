@@ -250,12 +250,15 @@ def test_command_line_and_fences(db, home, tmp_path, kind):
     assert list(settings['permissions']) == ['defaultMode', 'allow', 'deny']
     assert settings['sandbox']['enabled'] is True
     assert settings['sandbox']['allowUnsandboxedCommands'] is False
+    # Without a sandbox, an hour with a shell doesn't start; one without does.
+    assert settings['sandbox']['failIfUnavailable'] is (kind == 'mine')
     deny = settings['permissions']['deny']
     read_dir = home / 'Documents/Repositories'
     assert deny.count(f'Edit(/{read_dir}/**)') == 1
     assert not any(item.startswith('Write(') for item in deny)
     assert 'Read(//**/.env)' in deny
     assert 'Read(//**/.env.*)' in deny
+    assert 'Read(//proc/**/environ)' in deny
     assert 'Read(**/.env)' not in deny
     assert 'Read(**/.env.*)' not in deny
     for secret in SECRET_PATHS:
@@ -270,6 +273,79 @@ def test_command_line_and_fences(db, home, tmp_path, kind):
     mcp = json.loads((folder / 'mcp.json').read_text())['mcpServers']['mnemos']
     assert mcp['command'] == '/opt/fake/mnemos'
     assert mcp['env']['MNEMOS_HOUR_ID'] == record['id']
+
+
+def test_an_hour_that_cant_be_fenced_in_says_what_it_needs(db, monkeypatch):
+    monkeypatch.setenv('FAKE_CLAUDE_SCENARIO', 'no_sandbox')
+
+    record = run(db)
+
+    assert record['status'] == 'failed'
+    assert 'sandbox required but unavailable' in record['reason']
+    assert record['reason'].endswith('install both, and the next one runs.')
+    assert record['journal_ids'] == []
+
+
+SECRETS = ('GH_TOKEN', 'OPENAI_API_KEY', 'AWS_SECRET_ACCESS_KEY', 'NPM_TOKEN', 'DB_PASSWORD', 'DEPLOY_KEY')
+SOCKETS = ('SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'GPG_AGENT_INFO', 'DBUS_SESSION_BUS_ADDRESS')
+
+
+def hours_environment(db, home, tmp_path):
+    """What the hour's claude process was given, and what is unset before
+    each command its shell runs."""
+    record = run(db)
+    assert record['status'] == 'done', record['reason']
+    settings = json.loads((hour_folder(home, record) / 'settings.json').read_text())
+    denied = settings['sandbox']['credentials']['envVars']
+    assert {item['mode'] for item in denied} == {'deny'}
+    return set(log(tmp_path)['env_names']), [item['name'] for item in denied]
+
+
+def test_the_persons_keys_never_reach_the_hour(db, home, tmp_path, monkeypatch):
+    for name in (*SECRETS, *SOCKETS):
+        monkeypatch.setenv(name, 'a-secret')
+    monkeypatch.setenv('DATABASE_URL', 'postgres://ada:a-secret@example.org/db')
+    monkeypatch.setenv('CLAUDE_CODE_OAUTH_TOKEN', 'the-login')
+    monkeypatch.setenv('CLAUDE_CODE_MAX_OUTPUT_TOKENS', '8000')
+    monkeypatch.setenv('AI_AGENT', 'claude-code')
+    monkeypatch.setenv('CLAUDECODE', '1')
+    monkeypatch.setenv('LC_ALL', 'en_US.UTF-8')
+
+    given, unset = hours_environment(db, home, tmp_path)
+
+    assert not given & {*SECRETS, *SOCKETS}
+    # Claude Code's own login and settings, and Mnemos's, still arrive.
+    assert {'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'MNEMOS_HOUR_ID', 'PATH', 'HOME'} <= given
+    # The shell gets neither the login nor what only turns out to hold a secret.
+    assert {'CLAUDE_CODE_OAUTH_TOKEN', 'DATABASE_URL'} <= set(unset)
+    assert len(unset) == len(set(unset))
+    # It keeps what a shell needs, and what tells Mnemos's commands an agent is typing.
+    assert not {'PATH', 'HOME', 'LC_ALL', 'AI_AGENT', 'CLAUDECODE', 'MNEMOS_HOUR_ID'} & set(unset)
+    # Only names are written down.
+    assert 'a-secret' not in ''.join(
+        path.read_text() for path in hour_folder(home, {'id': log(tmp_path)['env_hour']}).iterdir()
+        if path.is_file())
+
+
+def test_a_claude_code_that_signs_in_through_a_cloud_keeps_that_clouds_keys(db, home, tmp_path, monkeypatch):
+    monkeypatch.setenv('CLAUDE_CODE_USE_BEDROCK', '1')
+    monkeypatch.setenv('AWS_SECRET_ACCESS_KEY', 'a-secret')
+    monkeypatch.setenv('GH_TOKEN', 'a-secret')
+
+    given, unset = hours_environment(db, home, tmp_path)
+
+    assert 'AWS_SECRET_ACCESS_KEY' in given and 'AWS_SECRET_ACCESS_KEY' in unset
+    assert 'GH_TOKEN' not in given
+
+
+def test_a_name_no_settings_file_can_hold_is_left_out(db, home, tmp_path):
+    """Bash exports a function as ``BASH_FUNC_name%%``: neither passed on nor
+    named to Claude Code, which can only unset an ordinary name."""
+    from mnemos.life import _hour_env, _kept_from_the_shell
+
+    odd = {'BASH_FUNC_which%%': '() { :; }', 'PATH': '/bin'}
+    assert 'BASH_FUNC_which%%' not in _hour_env('h', None, 'claude-opus-5-5', 'claude-opus-5-5', odd)
+    assert not any('%' in name for name in _kept_from_the_shell(odd))
 
 
 def dry_run_mcp(db):

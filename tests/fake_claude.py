@@ -27,6 +27,7 @@ Path(os.environ['FAKE_CLAUDE_LOG']).write_text(json.dumps({
     # ENDPOINT_ENV), as this process was given it.
     'env_endpoint': {name: value for name, value in os.environ.items()
                      if name.startswith('ANTHROPIC_') or name == 'API_TIMEOUT_MS'},
+    'env_names': sorted(os.environ),
     # Where it started, and the Claude Code settings it would have found
     # there as the project's (--setting-sources project).
     'cwd': os.getcwd(),
@@ -65,6 +66,12 @@ def assistant(seen=reported, used=usage):
     emit({'type': 'assistant', 'message': {'id': 'm1', 'model': seen, 'usage': used}})
 
 
+if scenario == 'no_sandbox':
+    # Claude Code 2.1.319 on Linux without socat, asked to stop rather than run
+    # its commands unsandboxed (sandbox.failIfUnavailable).
+    print('Error: sandbox required but unavailable: socat not installed. '
+          'Refusing to start without a working sandbox.', file=sys.stderr, flush=True)
+    sys.exit(1)
 if scenario == 'crash':
     print('boom', file=sys.stderr, flush=True)
     sys.exit(3)
