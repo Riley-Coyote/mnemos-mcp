@@ -845,7 +845,9 @@ def cue_memories(
                 continue
         elif len(shared) < words_shared:
             continue
-        words, lesson = cue.memory_line(engram)
+        words, lesson = cue.memory_line(
+            engram, kept=store.meaning_kept_from_before(engram.impact, engram.lineage.supersedes),
+        )
         key = cue.text_key(words)
         if not words or key in known:
             continue
@@ -6113,12 +6115,10 @@ class MnemosRuntime:
             lines = [f"{kind} {note_id}, {_age_text(engram.created_at)}{f', by {by}' if by else ''}"
                      f"{origin_suffix({'origin': engram.origin})}:", engram.content]
             if engram.impact and engram.impact != engram.content:
-                if engram.lineage.supersedes:
-                    source = engram.impact_source or "unknown"
-                    lines.extend([
-                        f"Saved impact ({source}). It may predate this correction.",
-                        engram.impact,
-                    ])
+                if self._store.meaning_kept_from_before(engram.impact, engram.lineage.supersedes):
+                    lines.append(
+                        f"What it changed, from before this correction (it may no longer hold): {engram.impact}"
+                    )
                 else:
                     lines.append(f"What it changed: {engram.impact}")
             if faded:

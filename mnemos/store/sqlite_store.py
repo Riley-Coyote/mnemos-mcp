@@ -3059,6 +3059,22 @@ class EngramStore:
         ).fetchone()
         return None if row is None else row[0]
 
+    def meaning_kept_from_before(self, impact: str | None, supersedes: Iterable[str]) -> bool:
+        """Whether what a corrected memory meant was kept from the one it
+        replaced, not written with the correction: one of those it
+        ``supersedes`` meant the same, word for word. A correction without an
+        impact keeps the old one, which was about the old words, and may no
+        longer hold of the new."""
+        meant, replaced = (impact or "").strip(), [str(item) for item in supersedes or []]
+        if not meant or not replaced:
+            return False
+        marks = ",".join("?" * len(replaced))
+        return any(
+            (row[0] or "").strip() == meant for row in self._get_conn().execute(
+                f"SELECT impact FROM engrams WHERE id IN ({marks})", replaced,
+            )
+        )
+
     def archived_at(self, engram_id: str) -> str | None:
         """When an archived engram went into the archive, or None when it is
         not there."""

@@ -691,13 +691,18 @@ def offered_summary(*, days: float = RUN_DAYS, key: str | None = None) -> dict[s
 # ── The lines ──
 
 
-def memory_line(engram: Any) -> tuple[str, bool]:
+def memory_line(engram: Any, *, kept: bool = False) -> tuple[str, bool]:
     """What the cue shows of a memory, and whether it is a lesson.
 
     A lesson is a memory tagged as one (its words are the lesson), or one whose
     impact the agent wrote: then the line is that impact. Otherwise it is the
     memory's own words, without the context its capture kept after them. An
     impact the server filled in, or one a model extracted, is not the agent's.
+
+    ``kept``: the impact was kept from the memory a correction replaced
+    (``meaning_kept_from_before``). It was about the old words, so the line is
+    the corrected ones: "Exclude flights." came with every trip, alone, after
+    the person had said flights were fine.
     """
     from .core.placeholders import written_lesson
 
@@ -706,7 +711,7 @@ def memory_line(engram: Any) -> tuple[str, bool]:
     if _LESSON_TAGS & set(getattr(engram, "tags", None) or []):
         return content or impact, True
     lesson = written_lesson(content, impact, getattr(engram, "impact_source", "") or "")
-    if lesson:
+    if lesson and not (kept and content):
         return lesson, True
     return content or impact, False
 

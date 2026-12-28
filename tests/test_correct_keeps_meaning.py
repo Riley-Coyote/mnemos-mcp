@@ -66,10 +66,51 @@ def test_direct_recall_distinguishes_a_lesson_from_a_persons_correction(db):
     try:
         shown = rt.recall(query=new)
         assert "I now prefer the fastest trip" in shown and "Exclude flights." in shown
-        assert "Saved impact (agent)" in shown and "may predate this correction" in shown
+        assert "from before this correction (it may no longer hold): Exclude flights." in shown
         assert "Kit avoids flying" not in shown and "What it changed:" not in shown
     finally:
         rt.close()
+
+
+def test_a_lesson_written_with_the_correction_is_not_called_an_old_one(db):
+    """Most corrections say what they changed themselves (102 of 160 on a real
+    store). That lesson is the correction's own, and recalled as such."""
+    rt = _runtime(db)
+    try:
+        first = rt.capture("Kit avoids flying.", impact="Exclude flights.", signed_as="Rowan")
+        first = first.split("Memory ID: ", 1)[1].split()[0]
+        rt.correct("Kit now prefers the fastest trip.", target_id=first, impact="Offer flights first.",
+                   signed_as="Rowan")
+        new = rt._store._get_conn().execute(
+            "SELECT id FROM engrams WHERE state != 'archived' AND content LIKE 'Kit now%'").fetchone()[0]
+        assert "What it changed: Offer flights first." in rt.recall(query=new)
+        assert "may no longer hold" not in rt.recall(query=new)
+    finally:
+        rt.close()
+
+
+@pytest.mark.parametrize("impact, line", [
+    (None, "I now prefer the fastest trip, including flights."),
+    ("Offer flights first.", "Offer flights first."),
+])
+def test_a_message_brings_the_correction_not_what_the_old_words_meant(db, impact, line):
+    """A cue shows one line of a memory. For one corrected without a new
+    impact that line was the old lesson, alone: "Exclude flights.", to
+    someone who had just said flights were fine."""
+    from mnemos.simple_runtime import cue_memories
+
+    rt = _runtime(db)
+    try:
+        first = rt.capture("Kit avoids flying on every trip.", impact="Exclude flights.", signed_as="Rowan")
+        first = first.split("Memory ID: ", 1)[1].split()[0]
+        said = {} if impact is None else {"impact": impact}
+        rt.correct("I now prefer the fastest trip, including flights.", target_id=first, signed_as="Rowan", **said)
+        found = cue_memories(rt._store, None, "Which flights make the fastest trip to Lisbon?",
+                             agent_id="t", person_id="p", project_scope="g")
+    finally:
+        rt.close()
+    assert [item["text"] for item in found if line in item["text"]], found
+    assert not any("Exclude flights" in item["text"] for item in found)
 
 
 def _live(db, words):

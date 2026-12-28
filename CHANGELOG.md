@@ -10,6 +10,14 @@
   Restart your sessions and workers together, so no older pass is still running. A memory that already
   came back this way has to be forgotten again. Maintenance rule 30: once a store has been opened by
   this version, older ones leave its upkeep alone. (#39, by @quippy-dev)
+- **A correction isn't answered with the old lesson.** A correction that doesn't say what it changes
+  keeps what the memory meant before. So after "Kit avoids flying" became "the fastest trip, flights
+  included", a message about flights still brought only "Exclude flights." It brings the corrected words
+  now, and recalling the memory by its id says the lesson is from before the correction and may no
+  longer hold. A lesson written with the correction shows as it always did. (#40, by @quippy-dev)
+- **`text` and `content` both work when an agent writes.** Some of Mnemos's tools call the words
+  `content` and some `text`, and an agent that used the other name got an error, and its words weren't
+  kept. (#41, by @deng-weilin; closes #20)
 - **Each version of a model can hold its own beliefs.** A new Opus woke in the memory the last one
   had been keeping, was handed its beliefs as "what i've come to see", and took its quiet hours
   with one signed note. That's right for a mind that is itself across versions, which every
