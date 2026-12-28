@@ -169,6 +169,41 @@ def test_a_reply_without_a_clear_none_removes_no_link(store, graph, reply):
     assert stats["connections_removed"] == 0
 
 
+def test_reclassification_skips_a_withdrawn_target_but_keeps_live_ones(store, graph):
+    keeper, starter, bow, glacier = graph
+    store.archive_engram(bow, reason="forgotten_by_person")
+    asked = []
+
+    def reply(ids):
+        asked.extend(ids)
+        return _to_each(EXTENDS)(ids)
+
+    run_connection_discovery(store, llm_client=_Model(reply), **PASS)
+
+    assert asked == [starter.id]
+    assert (keeper.id, starter.id, "extends") in _rows(store)
+
+
+def test_a_withdrawal_during_classification_still_counts_against_the_batch(store):
+    keeper, starter, bow, glacier = (_memory(store, text) for text in (KEEPER, STARTER, BOW, GLACIER))
+    _link(store, keeper, starter, "supports")
+    _link(store, glacier, bow, "supports")
+
+    def reply(ids):
+        for key in ids:
+            store.archive_engram(store.get_engram(key), reason="forgotten_by_person")
+        return _to_each(EXTENDS)(ids)
+
+    model = _Model(reply)
+    stats = run_connection_discovery(
+        store, config={"reclassify_batch_size": 1}, llm_client=model, **PASS,
+    )
+
+    assert model.calls == 1
+    assert stats["connections_reclassified"] == 0
+    assert not any(relation == "extends" for _, _, relation in _rows(store))
+
+
 def test_a_partial_reply_retypes_what_it_judged_and_removes_nothing(store, graph):
     keeper, starter, bow, glacier = graph
     before = _rows(store)

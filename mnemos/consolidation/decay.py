@@ -122,7 +122,7 @@ def run_decay_pass(
     )
 
     if not engrams:
-        _save_moved(store, moved)
+        _save_moved(store, moved, stats)
         return stats
 
     total_before = 0.0
@@ -134,7 +134,7 @@ def run_decay_pass(
         after = _decay_engram(store, engram, config, max_elapsed_hours, stats, clocks, moved)
         if after is not None:
             total_after += after
-    _save_moved(store, moved)
+    total_after -= _save_moved(store, moved, stats)
 
     n = max(1, stats["engrams_processed"])
     stats["avg_accessibility_before"] = round(total_before / n, 4)
@@ -250,24 +250,22 @@ def _decay_engram(
         or abs(new_strength - engram.strength) > 0.001
     )
 
-    if changed:
-        stats["dormant_decayed" if was_dormant else "engrams_decayed"] += 1
-
     engram.accessibility = round(new_accessibility, 4)
     engram.strength = round(new_strength, 4)
 
     # 4. STATE TRANSITIONS
     if new_accessibility < archive_threshold:
-        store.archive_engram(engram, reason="decay_below_threshold")
-        stats["engrams_archived"] += 1
+        if store.archive_engram(engram, reason="decay_below_threshold"):
+            stats["engrams_archived"] += 1
+            if changed:
+                stats["dormant_decayed" if was_dormant else "engrams_decayed"] += 1
         return None
     elif new_accessibility < dormant_threshold and not was_dormant:
         engram.state = "dormant"
-        stats["engrams_dormant"] += 1
 
     # 5. PERSIST, with the others, only when something moved.
     if _fading(engram) != before:
-        moved.append(engram)
+        moved.append((engram, was_dormant, changed))
     return engram.accessibility
 
 
@@ -277,17 +275,25 @@ def _fading(engram: Any) -> tuple[Any, ...]:
     return (engram.accessibility, engram.strength, engram.stability, engram.state)
 
 
-def _save_moved(store: Any, moved: list[Any]) -> None:
-    """Write the memories a pass moved, in one transaction. A store without
-    ``save_fading`` saves each one whole, as passes did before."""
+def _save_moved(store: Any, moved: list[Any], stats: dict[str, Any]) -> float:
+    """Count only saved changes. Return the accessibility to subtract for
+    active memories withdrawn before the batch was written."""
     if not moved:
-        return
-    save_fading = getattr(store, "save_fading", None)
-    if save_fading is not None:
-        save_fading(moved)
-    else:
-        for engram in moved:
-            store.save_engram(engram)
+        return 0.0
+    memories = [engram for engram, _, _ in moved]
+    skipped_ids: set[str] = set()
+    store.save_fading(memories, skipped=skipped_ids)
+    skipped = 0.0
+    for engram, was_dormant, changed in moved:
+        if engram.id in skipped_ids:
+            if not was_dormant:
+                skipped += engram.accessibility
+            continue
+        if changed:
+            stats["dormant_decayed" if was_dormant else "engrams_decayed"] += 1
+        if not was_dormant and engram.state == "dormant":
+            stats["engrams_dormant"] += 1
+    return skipped
 
 
 def _older_than(store: Any) -> bool:
