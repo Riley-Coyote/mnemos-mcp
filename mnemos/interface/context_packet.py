@@ -457,7 +457,7 @@ def build_context_packet(
         "changing": changing,
         "returning": returning,
         "hour": hour,
-        "mnemos_engrams": [_serialize_retrieval_result(result) for result in found],
+        "mnemos_engrams": [_serialize_retrieval_result(result, store) for result in found],
     }
 
     packet["footer"] = footer
@@ -595,8 +595,8 @@ def shown_memories(packet: dict[str, Any]) -> tuple[set[str], list[str]]:
     changing = set(shown.get("changing") or [])
     ids.update(changing)
     for item in packet.get("changing") or []:
-        if item.get("id") in changing and item.get("text"):
-            texts.append(item["text"])
+        if item.get("id") in changing:
+            texts.extend(item[words] for words in ("text", "now") if item.get(words))
     for joined in shown.get("returning") or []:
         ids.update(engram_id for engram_id in joined.split(",") if engram_id)
     # What the person wrote into my memory, as its line showed it.
@@ -2116,6 +2116,9 @@ def _format_changing(
             if bool(item.get("by")) != theirs:
                 continue
             words = cut_at_sentence(item["text"], _WAKE_LINE_CHARS)[0]
+            if item.get("now"):
+                words = (f"{cut_at_sentence(item['now'], _WAKE_LINE_CHARS)[0]} From before this "
+                         f"correction (it may no longer hold): {words}")
             lines.append(f"- {words} ({_joined(item.get('by'), _age_text(item['created_at']))})")
             shown["changing"].append(item["id"])
         if lines:
@@ -2616,14 +2619,15 @@ def _changing(
     of its line, unless each holds its own beliefs), newest first, each said once
     (a lesson and the memory it came from say the same words). Then, where
     versions are told apart, what the others learned, in the room that's left,
-    each with ``by``. Unsigned lines never count. A packet never fails because of
-    them."""
+    each with ``by``. A line kept from the memory a correction replaced comes with
+    the corrected words (``now``): alone it was the old advice, as if just learned.
+    Unsigned lines never count. A packet never fails because of them."""
     items: list[dict[str, Any]] = []
     apart = each_version(names)
     try:
         rows = store._get_conn().execute(
             """
-            SELECT id, impact, author_model, created_at FROM engrams
+            SELECT id, content, impact, lineage, author_model, created_at FROM engrams
             WHERE owner_agent_id = ? AND person_id = ? AND project_scope = ?
               AND state = 'active' AND author_kind = 'agent' AND impact_source = 'agent'
               AND trim(impact) != '' AND standing = 0
@@ -2639,15 +2643,20 @@ def _changing(
                     break
             elif apart and len(theirs) < CHANGING_SHOWN and same_mind(row["author_model"], owner, names):
                 theirs.append(row)
+        chosen = [*newest, *theirs][:CHANGING_SHOWN]
+        kept = {row["id"] for row in chosen if store.meaning_kept_from_before(
+            row["impact"], lineage_supersedes(row["lineage"]))}
     except Exception:
         return []
     said: set[str] = set()
-    for row in [*newest, *theirs][:CHANGING_SHOWN]:
+    for row in chosen:
         impact = row["impact"].strip()
         if impact in said:
             continue
         said.add(impact)
         items.append({"id": row["id"], "text": row["impact"], "created_at": row["created_at"]})
+        if row["id"] in kept:
+            items[-1]["now"] = row["content"].split(_CONTEXT_MARK, 1)[0].strip()
         if not same_self(row["author_model"], owner, names):
             items[-1]["by"] = display_name(row["author_model"])
     return items
@@ -2859,9 +2868,9 @@ def _serialize_belief(belief: Any) -> dict[str, Any]:
     }
 
 
-def _serialize_retrieval_result(result: RetrievalResult) -> dict[str, Any]:
+def _serialize_retrieval_result(result: RetrievalResult, store: "EngramStore") -> dict[str, Any]:
     engram = result.engram
-    display = engram.impact or engram.content
+    display = store.one_line_words(engram)
     if len(display) > 240:
         display = display[:237] + "..."
     return {

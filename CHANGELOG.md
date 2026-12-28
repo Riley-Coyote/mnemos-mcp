@@ -24,7 +24,10 @@
   keeps what the memory meant before. So after "Kit avoids flying" became "the fastest trip, flights
   included", a message about flights still brought only "Exclude flights." It brings the corrected words
   now, and recalling the memory by its id says the lesson is from before the correction and may no
-  longer hold. A lesson written with the correction shows as it always did. (#40, by @quippy-dev)
+  longer hold. An agent woke to "Exclude flights." too, as something it had just learned: now it wakes
+  to the corrected words, with the old lesson after them, marked the same way. A lesson written with
+  the correction shows as it always did. (#40, by @quippy-dev; the waking half reported by @Staceymoe,
+  #44)
 - **`text` and `content` both work when an agent writes.** Some of Mnemos's tools call the words
   `content` and some `text`, and an agent that used the other name got an error, and its words weren't
   kept. (#41, by @deng-weilin; closes #20)

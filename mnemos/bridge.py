@@ -135,7 +135,7 @@ class MnemosBridge:
 
         lines = []
         for r in results:
-            display = r.engram.impact if r.engram.impact else r.engram.content
+            display = self._store.one_line_words(r.engram)
             if len(display) > 150:
                 display = display[:147] + "..."
             pct = int(r.engram.source.confidence * 100)

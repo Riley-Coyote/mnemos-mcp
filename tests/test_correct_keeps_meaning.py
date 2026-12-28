@@ -113,6 +113,62 @@ def test_a_message_brings_the_correction_not_what_the_old_words_meant(db, impact
     assert not any("Exclude flights" in item["text"] for item in found)
 
 
+def _corrected(db, first, meant, now, **said):
+    """A memory captured with what it meant, corrected; then a new session."""
+    rt = _runtime(db)
+    try:
+        made = rt.capture(first, impact=meant, signed_as="Rowan").split("Memory ID: ", 1)[1].split()[0]
+        rt.correct(now, target_id=made, signed_as="Rowan", **said)
+    finally:
+        rt.close()
+    return _runtime(db)
+
+
+FLIGHTS = ("Kit avoids flying on every trip.", "Exclude flights.", "I now prefer the fastest trip, including flights.")
+
+
+@pytest.mark.parametrize("first, meant, now", [FLIGHTS, (ORIGINAL, MEANING, CORRECTED)])
+def test_waking_shows_the_correction_then_what_it_meant_before(db, first, meant, now):
+    """"Exclude flights. (just now)" woke every session after the person had
+    said flights were fine (#44). The corrected words come first. What it meant
+    stays, marked: most corrections fix a detail, and the lesson still holds."""
+    rt = _corrected(db, first, meant, now)
+    try:
+        text = rt.context()
+    finally:
+        rt.close()
+    assert f"- {now} From before this correction (it may no longer hold): {meant} (just now)" in text, text
+    assert f"- {meant}" not in text, text
+
+
+def test_waking_shows_a_lesson_written_with_the_correction_alone(db):
+    rt = _corrected(db, *FLIGHTS, impact="Offer flights first.")
+    try:
+        text = rt.context()
+    finally:
+        rt.close()
+    assert "- Offer flights first. (just now)" in text, text
+    assert "Exclude flights" not in text and "From before this correction" not in text, text
+
+
+@pytest.mark.parametrize("said, line", [({}, FLIGHTS[2]), ({"impact": "Offer flights first."}, "Offer flights first.")])
+def test_one_line_for_a_memory_is_never_the_old_lesson(db, said, line):
+    """The graph section of a briefing has one line for each memory (#44)."""
+    from mnemos.interface.context_packet import _append_graph, _serialize_retrieval_result
+    from mnemos.retrieval.reactive import RetrievalResult
+
+    rt = _corrected(db, *FLIGHTS, **said)
+    try:
+        rt.context()
+        entries = [_serialize_retrieval_result(RetrievalResult(engram=engram, score=0.8), rt._store)
+                   for engram in rt._store.get_active_engrams(agent_id="t", limit=5)]
+    finally:
+        rt.close()
+    text, _ = _append_graph({"include_engrams": True, "shown": {}, "mnemos_engrams": entries}, "Intro", 2000)
+    assert f"- {line} [" in text, text
+    assert "Exclude flights" not in text, text
+
+
 def _live(db, words):
     """(impact, impact_source) of the one live memory containing ``words``.
 

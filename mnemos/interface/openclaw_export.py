@@ -104,7 +104,7 @@ class OpenClawExporter:
             lines = []
             for e in engrams:
                 # Prefer impact (the lesson) over content (what happened)
-                display = e.impact if e.impact else e.content
+                display = self._store.one_line_words(e)
                 if len(display) > 150:
                     display = display[:147] + "..."
                 pct = int(e.source.confidence * 100)

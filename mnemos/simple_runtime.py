@@ -6364,7 +6364,7 @@ class MnemosRuntime:
             node_id = f"memory:{engram.id}"
             nodes.append({
                 "id": node_id,
-                "label": short_label(engram.impact or engram.content, 38),
+                "label": short_label(self._store.one_line_words(engram), 38),
                 "kind": "memory",
                 "confidence": round(float(engram.source.confidence), 3),
                 "strength": round(float(engram.strength), 3),

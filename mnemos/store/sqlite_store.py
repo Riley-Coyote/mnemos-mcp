@@ -3075,6 +3075,15 @@ class EngramStore:
             )
         )
 
+    def one_line_words(self, engram: Engram) -> str:
+        """What a view with one line for a memory shows: its lesson, or its own
+        words when it has none. Its own words too when the lesson was kept from
+        before a correction: it was about the old words, and alone it reads as
+        what the memory says now."""
+        if engram.content and self.meaning_kept_from_before(engram.impact, engram.lineage.supersedes):
+            return engram.content
+        return engram.impact or engram.content
+
     def archived_at(self, engram_id: str) -> str | None:
         """When an archived engram went into the archive, or None when it is
         not there."""
