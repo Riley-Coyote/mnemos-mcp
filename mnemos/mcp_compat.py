@@ -16,8 +16,14 @@ here, so neither version is a second-class door.
 
 from __future__ import annotations
 
+import asyncio
+import signal
+import socket
+import sys
+import threading
+from contextlib import contextmanager
 from typing import Any
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 
 try:  # mcp 2.x
     from mcp.server.mcpserver import Context, MCPServer as _SDKServer
@@ -47,6 +53,38 @@ class Server(_SDKServer):
             return await super().call_tool(*args, **kwargs)
         finally:
             self.calls_in_hand -= 1
+
+    async def run_stdio_async(self) -> None:
+        with _woken_by_signals():
+            await super().run_stdio_async()
+
+
+@contextmanager
+def _woken_by_signals() -> Iterator[None]:
+    """While what is inside runs, a signal wakes the event loop.
+
+    Python runs a signal's handler once the main thread is next at work. One
+    that lands just as the loop goes to sleep, or that the system gives to
+    another thread, doesn't wake it, and a server told to stop then stayed, as
+    asleep as before, until its session's next word. So the signal writes to a
+    socket the loop listens on. On Windows a stop signal ends a process at once,
+    and a server run off the main thread has no signals to hear."""
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    heard, told = socket.socketpair()
+    heard.setblocking(False)
+    told.setblocking(False)
+    before = signal.set_wakeup_fd(told.fileno(), warn_on_full_buffer=False)
+    loop.add_reader(heard, heard.recv, 4096)
+    try:
+        yield
+    finally:
+        signal.set_wakeup_fd(before)
+        loop.remove_reader(heard)
+        heard.close()
+        told.close()
 
 
 def make_server(name: str, *, instructions: str, version: str) -> Server:

@@ -50,6 +50,13 @@ def told(store, engram):
 EngramStore.save_engram = told
 mnemos.mcp_server._setup_gate = lambda: None
 """ + SERVE
+# The same, with a stop signal the system gives to another thread than the main
+# one, which is asleep. One that lands just as it goes to sleep is the same.
+TOLD_ASLEEP = """
+import signal, threading, time
+threading.Thread(target=time.sleep, args=(999,), daemon=True).start()
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+""" + SERVE
 # The same, with a save that never ends.
 STUCK_IN_A_SAVE = """
 import time
@@ -122,6 +129,25 @@ def test_a_server_that_has_answered_goes_when_told(tmp_path, mode):
         assert server.process.wait(timeout=30) == (1 if sys.platform == "win32" else 0)
         if sys.platform != "win32":
             assert not (tmp_path / "memory.db-wal").exists(), "it went without closing its store"
+    finally:
+        server.end()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stop signal ends a process at once there")
+@pytest.mark.parametrize("mode", ["simple", "advanced"])
+def test_a_server_told_while_asleep_wakes_and_goes(tmp_path, mode):
+    """Seen once, on GitHub's Linux machine: told just as it went to sleep, it
+    didn't wake, and stayed."""
+    server = Server(tmp_path, mode, TOLD_ASLEEP)
+    try:
+        server.keep("The lamp is on the second shelf.")
+        assert "result" in server.answer()
+        time.sleep(1)  # what follows an answer is done, and it sleeps
+
+        server.process.terminate()
+
+        assert server.process.wait(timeout=30) == 0
+        assert not (tmp_path / "memory.db-wal").exists(), "it went without closing its store"
     finally:
         server.end()
 
