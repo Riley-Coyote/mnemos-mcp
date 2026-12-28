@@ -43,7 +43,7 @@ Ask it once, when the process starts, to learn what this Mnemos can do.
 ```
 ```json
 {"id": 1, "result": {
-  "protocol": 1, "mnemos": "0.8.0", "schema": 20,
+  "protocol": 1, "mnemos": "0.9.0", "schema": 20,
   "commands": ["memories", "search", "correct", "forget", "journal", "notes", "reply", "note",
                "hello", "notebook", "summary", "read", "hours", "shared"],
   "parts": ["life", "memories", "pulse"],

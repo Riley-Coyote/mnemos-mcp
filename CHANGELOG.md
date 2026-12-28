@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-28)
+
+**If your agent has an hour of its own on Linux, update.** The first two entries say why.
+
+Most of the rest is about whose a memory is. When a new version of a model wakes in the memory the
+last one kept, each can now hold its own beliefs and have its own quiet hours, and still share what
+happened. What you forget or correct stays that way: upkeep no longer brings it back, and the old
+lesson no longer speaks for the new words. Sessions open side by side share one copy of the search
+model, and the memories meant to come with a message arrive in time.
+
+This is 0.9.0 and not 0.8.1 because two things change under an existing install. On Linux an agent's
+own hour needs `bubblewrap` and `socat`, and doesn't start without them. And a memory this version
+has opened, 0.8.0 still writes to but leaves its upkeep alone. Sessions keep the code they started
+with, so restart them after updating. The Hermes plugin moves with it
+(`mnemos-continuity>=0.9.0,<0.10`); a plugin pinned at 0.8.0 keeps `<0.9`, so Hermes installs 0.9.0
+only once its catalog pin moves.
 
 - **An hour with a shell only runs fenced in.** An agent's own hour has a shell, and Mnemos relies on
   Claude Code's sandbox to keep it off the network and in its studio. On Linux without `bubblewrap`
