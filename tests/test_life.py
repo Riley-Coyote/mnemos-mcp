@@ -258,7 +258,8 @@ def test_command_line_and_fences(db, home, tmp_path, kind):
     assert not any(item.startswith('Write(') for item in deny)
     assert 'Read(//**/.env)' in deny
     assert 'Read(//**/.env.*)' in deny
-    assert 'Read(//proc/**/environ)' in deny
+    assert 'Read(//**/environ)' in deny
+    assert not any(rule.startswith('Read(//proc') for rule in deny)
     assert 'Read(**/.env)' not in deny
     assert 'Read(**/.env.*)' not in deny
     for secret in SECRET_PATHS:

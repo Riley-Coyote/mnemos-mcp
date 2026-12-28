@@ -1173,8 +1173,12 @@ def _files_and_command(kind, hour_id, folder, store, scope, claude_bin, mnemos_b
     secrets.extend(path for path in (login, login.with_name("settings.local.json")) if path not in secrets)
     for path in secrets:
         deny.extend([f"Read(/{path})", f"Read(/{path}/**)"])
-    # /proc holds a process's whole environment on Linux, this one's too.
-    deny.extend(["Read(//**/.env)", "Read(//**/.env.*)", "Read(//proc/**/environ)"])
+    # On Linux /proc/<pid>/environ holds a process's whole environment, this
+    # one's too. It's named wherever it is, not under /proc: Claude Code walls
+    # the shell off from each file such a path matches, one by one, and a process
+    # that ended in between made the command fail (one or two in ten, on a busy
+    # machine). The shell sees no processes but its own.
+    deny.extend(["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/environ)"])
     if kind == "mine":
         deny.extend(BASH_DENY)
     if kind == "dream":

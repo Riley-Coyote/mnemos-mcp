@@ -340,7 +340,7 @@ def _files(root: Path, *, outside: Path) -> dict[Path, tuple]:
 
 
 # What no hour may read wherever it is, rather than under a home (tests/test_life.py).
-ANYWHERE = ('Read(//**/.env', 'Read(//proc/')
+ANYWHERE = 'Read(//**/'
 
 
 def test_everything_an_hour_writes_stays_under_the_home_it_runs_with(tmp_path):
