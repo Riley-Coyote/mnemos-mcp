@@ -7354,7 +7354,8 @@ class MnemosRuntime:
             for memory in held:
                 fresh = self._store.get_engram_in_scope(memory.id, **scope)
                 if (
-                    fresh is None or not self._still_held(fresh) or fresh.lineage.superseded_by
+                    fresh is None or fresh.state != memory.state or not self._still_held(fresh)
+                    or fresh.lineage.superseded_by
                     or fresh.content != memory.content or fresh.impact != memory.impact
                     or fresh.impact_source != memory.impact_source
                     or self._store.standing_mark(memory.id) != marks.get(memory.id)

@@ -101,6 +101,30 @@ def test_a_natural_fade_still_allows_correction(db):
         rt.close()
 
 
+def test_recall_during_a_correction_cannot_leave_two_live_memories(db, monkeypatch):
+    rt = _runtime(db)
+    other = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        rt._store.archive_engram(rt._store.get_engram(first), reason="decay_below_threshold")
+        prepare = rt._encoder.prepare
+
+        def recall_during_edit(**kwargs):
+            replacement = prepare(**kwargs)
+            assert ORIGINAL in other.recall(first)
+            assert other._store.get_engram(first).state == "active"
+            return replacement
+
+        monkeypatch.setattr(rt._encoder, "prepare", recall_during_edit)
+        reply = rt.correct(CORRECTED, target_id=first)
+        assert _live(db, "Lisbon") == (MEANING, "agent")
+        assert "changed" in reply
+    finally:
+        rt.close()
+        other.close()
+
+
 @pytest.mark.parametrize("via", ["id", "query", "person"])
 @pytest.mark.parametrize("action", ["forget", "update", "mark_standing"])
 def test_a_correction_checks_again_after_preparation(db, monkeypatch, via, action):
