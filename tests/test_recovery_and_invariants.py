@@ -18,6 +18,43 @@ from mnemos.store.archive import bulk_archive, get_archive_stats, resharpen
 from mnemos.store.sqlite_store import EngramStore
 
 
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("suffix", ["#2", "%20copy", pytest.param("?copy", marks=pytest.mark.skipif(
+    os.name == "nt", reason="Windows file names cannot contain ?",
+))])
+def test_restore_opens_the_literal_file_even_when_a_uri_would_name_another(tmp_path, replace, suffix):
+    selected = tmp_path / f"Family{suffix}.db"
+    other = tmp_path / ("Family copy.db" if suffix == "%20copy" else "Family")
+    destination = tmp_path / "New home #3.db"
+
+    def seed(path, *words):
+        store = EngramStore(path)
+        try:
+            for word in words:
+                store.save_engram(Engram(content=word))
+        finally:
+            store.close()
+
+    def contents(path):
+        assert path.is_file()
+        conn = sqlite3.connect(str(path))
+        try:
+            return {row[0] for row in conn.execute("SELECT content FROM engrams")}
+        finally:
+            conn.close()
+
+    seed(other, "Juniper")
+    seed(selected, "Orchid", "Rose")
+    if replace:
+        seed(destination, "Hazel")
+    assert check_database(selected)["engrams"] == 2
+    result = restore_backup(selected, destination, replace=replace)
+    assert contents(destination) == {"Orchid", "Rose"}
+    assert contents(other) == {"Juniper"}
+    if replace:
+        assert contents(Path(result["safety_backup"])) == {"Hazel"}
+
+
 def test_verified_backup_restore_roundtrip_preserves_previous_database(tmp_path):
     source = tmp_path / "memory.db"
     store = EngramStore(source)
