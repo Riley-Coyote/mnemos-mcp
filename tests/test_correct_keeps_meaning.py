@@ -87,6 +87,54 @@ def test_a_late_edit_cannot_follow_a_correction_into_a_forget(db, person, monkey
         rt.close()
 
 
+def _correction_with_lesson(rt):
+    first = rt.capture(ORIGINAL).split("Memory ID: ")[1].split()[0]
+    reply = rt.correct(CORRECTED, target_id=first, impact=NEW_MEANING)
+    memory = re.search(r"captured correction (engram_\w+)", reply)[1]
+    note = reply.split("Continuity note ID: ")[1].split()[0]
+    lesson = re.search(r"lesson about the mistake: (engram_\w+)", reply)[1]
+    return memory, note, lesson
+
+
+def test_forget_cleans_up_a_live_note_when_only_its_memory_was_archived(db):
+    rt = _runtime(db)
+    try:
+        memory, note, lesson = _correction_with_lesson(rt)
+        # The advanced forget tool archives the memory on its own.
+        rt._store.archive_engram(rt._store.get_engram(memory), reason="user_requested")
+        rt.correct("", target_id=note, action="forget")
+        assert not rt._store.get_hypomnema_entry(note, **rt._scope_args())["active"]
+        assert rt._store.get_engram(lesson).state == "archived"
+    finally:
+        rt.close()
+
+
+@pytest.mark.parametrize("via", ["person", "query"])
+def test_forget_losing_to_an_edit_leaves_the_lesson_alone(db, monkeypatch, via):
+    rt, other = _runtime(db), _runtime(db)
+    try:
+        current, _, lesson = _correction_with_lesson(rt)
+        begin = rt._store._begin_immediate
+
+        def edit_before_lock():
+            monkeypatch.setattr(rt._store, "_begin_immediate", begin)
+            other.correct_memory(current, "The residency starts in May.", person=True)
+            begin()
+
+        monkeypatch.setattr(rt._store, "_begin_immediate", edit_before_lock)
+        if via == "person":
+            with pytest.raises(NothingChanged):
+                rt.forget_memory(current, person=True)
+        else:
+            reply = rt.correct("", query=QUERY, action="forget")
+            assert "Nothing was archived" in reply
+        assert rt._store.get_engram(lesson).state == "active"
+        assert _live(db, "starts in May") == (NEW_MEANING, "agent")
+    finally:
+        rt.close()
+        other.close()
+
+
 def test_a_natural_fade_still_allows_correction(db):
     rt = _runtime(db)
     try:
