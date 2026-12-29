@@ -7281,6 +7281,10 @@ class MnemosRuntime:
         notes, memories = self._pair_members(note, engram)
         held = [memory for memory in memories if self._still_held(memory)]
         live_notes = [entry for entry in notes if entry.get("active")]
+        # A paired note cannot authorize replacing a withdrawn memory.
+        # A note on its own can still be corrected while active.
+        if len(held) != len(memories) or not (held or live_notes):
+            raise NothingChanged("Nothing was saved. This memory is no longer held.")
         # What it meant, carried unless the agent says otherwise: this pair's
         # memory first, then any other it still held.
         meanings = sorted(held, key=lambda memory: engram is None or memory.id != engram.id)
@@ -7298,8 +7302,8 @@ class MnemosRuntime:
         # replacement carries the mark in force, signed as it was. Without it,
         # correcting a rule would quietly take it out of every briefing. Code
         # older than the store leaves the mark with the memory it retires.
-        marks = [found for found in map(self._store.standing_mark, [m.id for m in held]) if found]
-        carried = max(marks, key=lambda found: found["at"]) if marks and not older else None
+        marks = {m.id: mark for m in held if (mark := self._store.standing_mark(m.id))}
+        carried = max(marks.values(), key=lambda found: found["at"]) if marks and not older else None
 
         text = correction.strip()
         replacement = self._encoder.prepare(
@@ -7343,6 +7347,26 @@ class MnemosRuntime:
 
         lesson_id: str | None = None
         with self._store.transaction():
+            # Preparation runs outside the write lock. Check the inputs again
+            # before saving even a lesson from the version we read.
+            changed = "Nothing was saved. The memory or its standing changed during correction."
+            scope = self._scope_args()
+            for memory in held:
+                fresh = self._store.get_engram_in_scope(memory.id, **scope)
+                if (
+                    fresh is None or not self._still_held(fresh) or fresh.lineage.superseded_by
+                    or fresh.content != memory.content or fresh.impact != memory.impact
+                    or fresh.impact_source != memory.impact_source
+                    or self._store.standing_mark(memory.id) != marks.get(memory.id)
+                ):
+                    raise NothingChanged(changed)
+            for entry in live_notes:
+                current = self._store.get_hypomnema_entry(entry["id"], active_only=True, **scope)
+                if (
+                    current is None or current["content"] != entry["content"]
+                    or self._store.pair_memory_id(current) != self._store.pair_memory_id(entry)
+                ):
+                    raise NothingChanged(changed)
             taught = [] if older else [self._keep_what_it_taught(memory) for memory in anothers]
             retired_notes, retired_memories = self._retire(
                 notes, memories, action=action, corrector=corrector, session=session, query=query,
@@ -7394,8 +7418,6 @@ class MnemosRuntime:
             said_lines.append(f"What it means now became a lesson about the mistake: {lesson_id}")
         elif (impact or "").strip() and older:
             said_lines.append("Filing it as a lesson waits for current Mnemos.")
-        if not retired_notes and not retired_memories:
-            said_lines.append("Nothing in use still held the old words, so nothing was archived.")
         return {"note_id": note_id, "engram_id": replacement.id, "lines": said_lines}
 
     def _keep_what_it_taught(self, memory: Engram) -> str:
@@ -7796,12 +7818,12 @@ class MnemosRuntime:
 
                 by_note = kind == "note"
                 # What it means: the agent's words, carried, or nothing.
-                result = self._replace_pair(
-                    note, engram, correction, impact,
-                    action=action,
-                    older=older,
-                    **signing,
-                )
+                try:
+                    result = self._replace_pair(
+                        note, engram, correction, impact, action=action, older=older, **signing,
+                    )
+                except NothingChanged as why:
+                    return str(why)
                 if by_note:
                     lines = [
                         f"Updated continuity note {current}.",
@@ -7888,13 +7910,13 @@ class MnemosRuntime:
                     lines += self._lessons_line(lessons)
                     return "\n".join([*lines, "Maintenance:", _indent(maintenance)])
 
-                result = self._replace_pair(
-                    note, engram, correction, impact,
-                    action=action,
-                    older=older,
-                    query=query_text,
-                    **signing,
-                )
+                try:
+                    result = self._replace_pair(
+                        note, engram, correction, impact,
+                        action=action, older=older, query=query_text, **signing,
+                    )
+                except NothingChanged as why:
+                    return str(why)
                 maintenance = self._maintain_after_saving(f"correction {result['engram_id']}")
                 return "\n".join([
                     f"Updated closest continuity note {match['id']}.",

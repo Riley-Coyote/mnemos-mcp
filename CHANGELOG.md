@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A late correction can no longer replace a forgotten memory. If the memory
+  is withdrawn, replaced or marked standing while a correction is being
+  prepared, the correction stops before saving. A memory that faded naturally
+  can still be corrected. This raises the maintenance rule from 30 to 31.
+  Restart open sessions and workers together after upgrading. Older sessions
+  can still accept corrections even when they can no longer run upkeep.
+
 ## 0.9.0 (2026-12-28)
 
 **If your agent has an hour of its own on Linux, update.** The first two entries say why.

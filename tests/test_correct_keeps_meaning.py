@@ -28,7 +28,7 @@ import sys
 import anyio
 import pytest
 
-from mnemos.simple_runtime import MnemosRuntime
+from mnemos.simple_runtime import MnemosRuntime, NothingChanged
 from mnemos.mcp_compat import wire
 
 ORIGINAL = "She got a writing residency in Lisbon: six weeks, starting in March."
@@ -51,6 +51,91 @@ def db(tmp_path):
 
 def _runtime(db):
     return MnemosRuntime(db_path=db, agent_id="t", person_id="p", project_scope="g")
+
+
+@pytest.mark.parametrize("person", [True, False], ids=["person", "agent"])
+def test_a_late_edit_cannot_follow_a_correction_into_a_forget(db, person, monkeypatch):
+    rt = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        old_note = saved.split("Continuity note ID: ")[1].split()[0]
+        updated = rt.correct(CORRECTED, target_id=first)
+        latest = re.search(r"captured correction (engram_\w+)", updated)[1]
+        note = updated.split("Continuity note ID: ")[1].split()[0]
+        rt.capture("The copper kettle is in the kitchen.")
+        if person:
+            rt.forget_memory(latest, person=True)
+        else:
+            rt.correct("", target_id=latest, action="forget")
+    finally:
+        rt.close()
+
+    rt = _runtime(db)
+    try:
+        rt._ensure_init()
+
+        def unexpected_prepare(**kwargs):
+            pytest.fail("A withdrawn target reached the encoder")
+
+        monkeypatch.setattr(rt._encoder, "prepare", unexpected_prepare)
+        for target in (first, latest, old_note, note):
+            reply = rt.correct("Late edit.", target_id=target, query="copper kettle", impact=NEW_MEANING)
+            assert "no longer held" in reply
+        assert _live(db, "copper kettle")
+    finally:
+        rt.close()
+
+
+def test_a_natural_fade_still_allows_correction(db):
+    rt = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        note = saved.split("Continuity note ID: ")[1].split()[0]
+        rt._store.archive_hypomnema_entry(note, reason="expired", **rt._scope_args())
+        rt._store.archive_engram(rt._store.get_engram(first), reason="decay_below_threshold")
+        rt.correct(CORRECTED, target_id=first)
+        assert _live(db, "five weeks") == (MEANING, "agent")
+    finally:
+        rt.close()
+
+
+@pytest.mark.parametrize("via", ["id", "query", "person"])
+@pytest.mark.parametrize("action", ["forget", "update", "mark_standing"])
+def test_a_correction_checks_again_after_preparation(db, monkeypatch, via, action):
+    rt = _runtime(db)
+    other = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        prepare = rt._encoder.prepare
+
+        def competing_write(**kwargs):
+            replacement = prepare(**kwargs)
+            other.correct(CORRECTED if action == "update" else "", target_id=first, action=action)
+            return replacement
+
+        monkeypatch.setattr(rt._encoder, "prepare", competing_write)
+        if via == "person":
+            with pytest.raises(NothingChanged, match="changed"):
+                rt.correct_memory(first, "Too late.", person=True)
+        else:
+            target = {"query": QUERY} if via == "query" else {"target_id": first}
+            assert "changed" in rt.correct("Too late.", **target)
+        if action == "mark_standing":
+            assert rt._store.standing_mark(first)
+            assert _live(db, ORIGINAL) == (MEANING, "agent")
+        else:
+            assert rt._store.archive_reason(first) == f"simple_correction_{action}"
+            if action == "update":
+                assert _live(db, "five weeks") == (MEANING, "agent")
+        with sqlite3.connect(db) as conn:
+            assert not conn.execute("SELECT 1 FROM engrams WHERE content = 'Too late.'").fetchone()
+            assert not conn.execute("SELECT 1 FROM hypomnema_entries WHERE content = 'Too late.'").fetchone()
+    finally:
+        rt.close()
+        other.close()
 
 
 def test_direct_recall_distinguishes_a_lesson_from_a_persons_correction(db):
