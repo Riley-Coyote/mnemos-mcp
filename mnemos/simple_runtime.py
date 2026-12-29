@@ -7155,18 +7155,15 @@ class MnemosRuntime:
             # Retire the pair as it stands now, not a stale archived copy.
             if engram is not None or note is not None:
                 key = engram.id if engram is not None else note["id"]
-                was_archived = engram is not None and engram.state == "archived"
                 note, engram = self._store.capture_pair(key, **self._scope_args())
-                # A withdrawn memory can still have a lesson even without a
-                # live note. Leave a competing correction's lesson alone.
-                if engram is not None and engram.state == "archived":
-                    archived_for = self._store.archive_reason(engram.id) or ""
-                    if archived_for not in RECALLABLE_ARCHIVE_REASONS and (
-                        not was_archived
-                        or engram.lineage.superseded_by
-                        or _archived_by_replacement(archived_for)
-                    ):
-                        return [], []
+                # A correction keeps its lesson. A memory-only withdrawal
+                # can leave a note or lesson to retire, even during this call.
+                if engram is not None and (
+                    engram.lineage.superseded_by
+                    or (engram.state == "archived"
+                        and _archived_by_replacement(self._store.archive_reason(engram.id) or ""))
+                ):
+                    return [], []
             notes, memories = self._pair_members(note, engram)
             taught = self._lessons_taught_only_by(memories) if lessons else []
             return self._retire(
@@ -8157,14 +8154,14 @@ class MnemosRuntime:
         theirs = "" if person else anothers_lesson(engram, corrector, self._names())
         if theirs:
             raise NothingChanged(theirs)
-        _notes, memories = self._forget_pair(
+        notes, memories = self._forget_pair(
             note, engram,
             action="forget",
             corrector=corrector,
             session=session,
             reason=FORGOTTEN_BY_PERSON if person else "",
         )
-        if engram.id not in memories:
+        if not notes and not memories:
             raise NothingChanged(f"Memory {engram.id} is already archived.")
         return {
             "id": engram.id,

@@ -304,6 +304,38 @@ class TestForgetTakesTheLessonItAloneTaught:
         assert lesson_id in said and "Nothing was archived" not in said
         assert "Nothing was archived" in rt.correct(correction="", target_id=memory_id, action="forget")
 
+    @pytest.mark.parametrize("via", ["id", "query", "person"])
+    def test_forget_finishes_when_another_writer_archives_only_the_memory(self, db, monkeypatch, via):
+        rt, writer = _runtime(db), _runtime(db)
+        try:
+            rt.introduce(agent_model="claude-opus-5")
+            memory_id, lesson_id = self._memory_with_lesson(rt, f"The code {self.CODE} opens the studio door.")
+            store = rt._store
+            note, _ = store.capture_pair(memory_id, **rt._scope_args())
+            begin = store._begin_immediate
+
+            def archive_before_lock():
+                monkeypatch.setattr(store, "_begin_immediate", begin)
+                writer._ensure_init()
+                other = writer._store
+                other.archive_engram(other.get_engram(memory_id), reason="user_requested")
+                begin()
+
+            monkeypatch.setattr(store, "_begin_immediate", archive_before_lock)
+            if via == "person":
+                assert rt.forget_memory(memory_id, person=True)["state"] == "archived"
+            else:
+                target = {"query": "studio door"} if via == "query" else {"target_id": memory_id}
+                said = rt.correct("", action="forget", **target)
+                assert lesson_id in said and "Nothing was archived" not in said
+            assert not store.get_hypomnema_entry(note["id"], **rt._scope_args())["active"]
+            assert store.get_engram(lesson_id).state == "archived"
+            assert store.archive_reason(memory_id) == "user_requested"
+            assert self.CODE not in writer.recall("studio door")
+        finally:
+            rt.close()
+            writer.close()
+
     def test_the_persons_forget_takes_it_too(self, db):
         rt = _runtime(db)
         rt.introduce(agent_model="claude-opus-5")
