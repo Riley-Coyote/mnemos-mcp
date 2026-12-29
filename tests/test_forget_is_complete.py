@@ -304,7 +304,7 @@ class TestForgetTakesTheLessonItAloneTaught:
         assert lesson_id in said and "Nothing was archived" not in said
         assert "Nothing was archived" in rt.correct(correction="", target_id=memory_id, action="forget")
 
-    @pytest.mark.parametrize("via", ["id", "query", "person"])
+    @pytest.mark.parametrize("via", ["id", "note", "query", "person"])
     def test_forget_finishes_when_another_writer_archives_only_the_memory(self, db, monkeypatch, via):
         rt, writer = _runtime(db), _runtime(db)
         try:
@@ -325,7 +325,8 @@ class TestForgetTakesTheLessonItAloneTaught:
             if via == "person":
                 assert rt.forget_memory(memory_id, person=True)["state"] == "archived"
             else:
-                target = {"query": "studio door"} if via == "query" else {"target_id": memory_id}
+                target_id = note["id"] if via == "note" else memory_id
+                target = {"query": "studio door"} if via == "query" else {"target_id": target_id}
                 said = rt.correct("", action="forget", **target)
                 assert lesson_id in said and "Nothing was archived" not in said
             assert not store.get_hypomnema_entry(note["id"], **rt._scope_args())["active"]
