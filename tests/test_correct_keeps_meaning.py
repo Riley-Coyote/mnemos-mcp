@@ -109,16 +109,24 @@ def test_forget_cleans_up_a_live_note_when_only_its_memory_was_archived(db):
         rt.close()
 
 
-@pytest.mark.parametrize("via", ["person", "query"])
+@pytest.mark.parametrize("via", ["person", "query", "faded", "faded-older"])
 def test_forget_losing_to_an_edit_leaves_the_lesson_alone(db, monkeypatch, via):
     rt, other = _runtime(db), _runtime(db)
     try:
         current, _, lesson = _correction_with_lesson(rt)
+        faded = via in ("faded", "faded-older")
+        if faded:
+            rt._store.archive_engram(rt._store.get_engram(current), reason="decay_below_threshold")
+        if via == "faded-older":
+            monkeypatch.setattr(other, "_older_than_store", lambda: 999)
         begin = rt._store._begin_immediate
 
         def edit_before_lock():
             monkeypatch.setattr(rt._store, "_begin_immediate", begin)
-            other.correct_memory(current, "The residency starts in May.", person=True)
+            if faded:
+                other.correct("The residency starts in May.", target_id=current)
+            else:
+                other.correct_memory(current, "The residency starts in May.", person=True)
             begin()
 
         monkeypatch.setattr(rt._store, "_begin_immediate", edit_before_lock)

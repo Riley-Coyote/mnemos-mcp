@@ -1604,6 +1604,14 @@ _ID_LABEL = re.compile(r"^id\s*[=:]\s*", re.IGNORECASE)
 _NO_ID = frozenset({"none", "null", "nil", "n/a", "na", "undefined", "unknown", "-", "--"})
 
 
+def _archived_by_replacement(reason: str) -> bool:
+    """Older writers record the correction action even without a successor link."""
+    if not reason.startswith("simple_correction_"):
+        return False
+    action = reason.removeprefix("simple_correction_")
+    return bool(action) and action not in _FORGET_ACTIONS
+
+
 def _id_named(text: str) -> str:
     """The id an agent gave, bare, and ``""`` for a word that says there is
     none: that is what leaving the id out is, not an id nothing has."""
@@ -2618,11 +2626,7 @@ class MnemosRuntime:
                 self._plain(self._memory_words(row["content_at_encoding"])),
             }
             reason = str(row["archive_reason"] or "") if row["state"] == "archived" else ""
-            action = (
-                reason.removeprefix("simple_correction_")
-                if reason.startswith("simple_correction_") else ""
-            )
-            if action and action not in _FORGET_ACTIONS:
+            if _archived_by_replacement(reason):
                 # A correction replaced its memory.
                 later = replacement(row)
                 if later is None or later["state"] not in ("active", "dormant") or later["notes"]:
@@ -7153,10 +7157,15 @@ class MnemosRuntime:
                 key = engram.id if engram is not None else note["id"]
                 was_archived = engram is not None and engram.state == "archived"
                 note, engram = self._store.capture_pair(key, **self._scope_args())
-                # Leave a competing correction's lesson alone. A note that
-                # outlived an already archived memory can still be forgotten.
-                if engram is not None and not self._still_held(engram):
-                    if not (was_archived and note and note.get("active")):
+                # A withdrawn memory can still have a lesson even without a
+                # live note. Leave a competing correction's lesson alone.
+                if engram is not None and engram.state == "archived":
+                    archived_for = self._store.archive_reason(engram.id) or ""
+                    if archived_for not in RECALLABLE_ARCHIVE_REASONS and (
+                        not was_archived
+                        or engram.lineage.superseded_by
+                        or _archived_by_replacement(archived_for)
+                    ):
                         return [], []
             notes, memories = self._pair_members(note, engram)
             taught = self._lessons_taught_only_by(memories) if lessons else []
@@ -7827,7 +7836,10 @@ class MnemosRuntime:
                     )
                     retired_memories, lessons = self._without_lessons(retired_memories, engram)
                     if not retired_notes and not retired_memories:
-                        lines = [f"Nothing was archived: {label.lower()} {current} was already archived."]
+                        if lessons:
+                            lines = [f"{label} {current} was already archived."]
+                        else:
+                            lines = [f"Nothing was archived: {label.lower()} {current} was already archived."]
                     elif kind == "note":
                         lines = [f"Archived continuity note {current}."]
                         if retired_memories:
