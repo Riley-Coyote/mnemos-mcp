@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from contextlib import closing
+from pathlib import Path, PureWindowsPath
 from threading import Barrier
 
 import pytest
 
-from mnemos.backup import check_database, create_backup, restore_backup
+from mnemos.backup import _open_read_only, check_database, create_backup, restore_backup
 from mnemos.consolidation.daemon import ConsolidationDaemon
 from mnemos.core.engram import Engram
 from mnemos.core.identity import AgentIdentity
@@ -53,6 +54,20 @@ def test_restore_opens_the_literal_file_even_when_a_uri_would_name_another(tmp_p
     assert contents(other) == {"Juniper"}
     if replace:
         assert contents(Path(result["safety_backup"])) == {"Hazel"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Use literal backslashes without reaching a real share")
+def test_sqlite_keeps_a_unc_server_in_the_filename(tmp_path, monkeypatch):
+    # On POSIX the entire UNC spelling is a single local filename. Exercise
+    # SQLite's URI parser without asking a network server for anything.
+    monkeypatch.chdir(tmp_path)
+    path = PureWindowsPath(r"\\nas\share\Family #2.db")
+    with closing(sqlite3.connect(str(path))) as conn:
+        conn.execute("CREATE TABLE original(x)")
+    with closing(_open_read_only(path)) as conn:
+        assert conn.execute("SELECT count(*) FROM original").fetchone() == (0,)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("INSERT INTO original VALUES (1)")
 
 
 def test_verified_backup_restore_roundtrip_preserves_previous_database(tmp_path):

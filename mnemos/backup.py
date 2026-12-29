@@ -6,8 +6,9 @@ import hashlib
 import os
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
+from urllib.parse import quote_from_bytes
 
 from .file_security import secure_directory, secure_file
 
@@ -33,9 +34,11 @@ def _remove_sidecars(path: Path) -> None:
         path.with_name(path.name + suffix).unlink(missing_ok=True)
 
 
-def _open_read_only(path: Path) -> sqlite3.Connection:
+def _open_read_only(path: PurePath) -> sqlite3.Connection:
     """Quote literal file names before adding SQLite URI options."""
-    return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    # Keep a Windows UNC server in the path. SQLite rejects a remote URI authority.
+    filename = quote_from_bytes(os.fsencode(path))
+    return sqlite3.connect(f"file:{filename}?mode=ro", uri=True)
 
 
 def check_database(path: str | Path) -> dict[str, Any]:
