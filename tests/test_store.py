@@ -4,6 +4,7 @@ import pytest
 from mnemos.core.engram import Connection, Engram
 from mnemos.core.belief import Belief
 from mnemos.core.types import ConnectionRelation, EngramState
+from mnemos.multiagent.shared_pool import SharedPool
 from mnemos.store.sqlite_store import EngramStore
 
 
@@ -158,3 +159,19 @@ class TestEngramStore:
 
         # Quote-delimited matching keeps tags token-exact.
         assert store.get_hypomnema_entries_by_tag("dream", **in_scope) == []
+
+
+def test_shared_search_applies_kind_before_limit(tmp_path):
+    pool = SharedPool(str(tmp_path / "shared.db"))
+    try:
+        event = Engram(content="telescope", kind="episodic")
+        fact = Engram(content="The telescope needs a new lens.", kind="semantic")
+        pool.publish(event)
+        pool.publish(fact, visibility="public")
+
+        assert [item.id for item in pool.get_shared(query="telescope")] == [event.id, fact.id]
+        assert [item.id for item in pool.get_shared(kind="semantic", limit=1)] == [fact.id]
+        results = pool.get_shared(query="telescope", kind="semantic", limit=1)
+        assert [item.id for item in results] == [fact.id]
+    finally:
+        pool.close()

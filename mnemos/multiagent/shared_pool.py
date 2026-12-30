@@ -116,35 +116,25 @@ class SharedPool:
             kind: Optional engram kind filter (episodic, semantic, etc.).
 
         Returns:
-            List of shared engrams, newest first.
+            Shared engrams by relevance for a query, otherwise newest first.
         """
         from ..core.engram import Engram
 
-        if query:
-            results = self._store.search_fts(query, limit=limit)
-            # Safety filter — shared.db should only contain shared/public
-            # engrams, but guard against any private ones that slipped in
-            results = [
-                e for e in results
-                if e.visibility in (Visibility.SHARED, Visibility.PUBLIC)
-            ]
-            if kind:
-                results = [e for e in results if e.kind == kind]
-            return results
-
-        # No query — return recent shared engrams via direct SQL
         conn = self._store._get_conn()
-        sql = (
-            "SELECT * FROM engrams WHERE state = 'active' "
-            "AND visibility IN ('shared', 'public')"
-        )
+        sql = "SELECT e.* FROM engrams e"
+        if query:
+            sql += " JOIN engrams_fts f ON e.id = f.id"
+        sql += " WHERE e.state = 'active' AND e.visibility IN ('shared', 'public')"
         params: list[Any] = []
 
+        if query:
+            sql += " AND engrams_fts MATCH ?"
+            params.append(query)
         if kind:
-            sql += " AND kind = ?"
+            sql += " AND e.kind = ?"
             params.append(kind)
 
-        sql += " ORDER BY created_at DESC LIMIT ?"
+        sql += " ORDER BY f.rank LIMIT ?" if query else " ORDER BY e.created_at DESC LIMIT ?"
         params.append(limit)
 
         rows = conn.execute(sql, params).fetchall()
