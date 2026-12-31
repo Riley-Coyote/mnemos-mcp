@@ -415,3 +415,75 @@ class TestForgetTakesTheLessonItAloneTaught:
         again = _create_or_reinforce_lesson(rt._store.get_engram(memory_id), rt._store, {})
 
         assert again and again != lesson_id
+
+    @pytest.mark.parametrize("via", ["note", "memory", "words"])
+    def test_a_note_left_active_over_a_replaced_memory_can_be_let_go(self, db, via):
+        """A correction by a memory's id in 0.3 replaced the memory, left its
+        note active, and linked neither to the new one. The note can be let go
+        however it's named, what it alone taught goes with it, and the answer
+        says so."""
+        rt = _runtime(db)
+        rt.introduce(agent_model="claude-opus-5")
+        memory_id, lesson_id = self._memory_with_lesson(rt, "Check who holds a key before the weekend.")
+        store = rt._store
+        note, memory = store.capture_pair(memory_id, **rt._scope_args())
+        store.archive_engram(memory, reason="simple_correction_update")
+        assert store.get_hypomnema_entry(note["id"], **rt._scope_args())["active"]
+
+        target = {"note": {"target_id": note["id"]}, "memory": {"target_id": memory_id},
+                  "words": {"query": f"the studio door code is {self.CODE}"}}[via]
+        said = rt.correct("", action="forget", **target)
+
+        assert not store.get_hypomnema_entry(note["id"], **rt._scope_args())["active"]
+        assert note["id"] in said and "Nothing was archived" not in said, said
+        assert store.archive_reason(memory_id) == "simple_correction_update"
+        assert store.get_engram(lesson_id).state == "archived" and lesson_id in said, said
+
+    def _came_back(self, rt):
+        """A memory a correction replaced, brought back into use as older code
+        could: its lineage still names the newer one. Real stores hold some."""
+        said = rt.capture("The ferry to the island leaves at nine from the old harbour.")
+        old = re.search(r"engram_\w+", said)[0]
+        rt.correct(target_id=old, correction="The ferry to the island leaves at ten from the new pier.")
+        memory = rt._store.get_engram(old)
+        assert memory.lineage.superseded_by
+        memory.state = "active"
+        rt._store.save_engram(memory)
+        return old, memory.lineage.superseded_by
+
+    @pytest.mark.parametrize("via", ["words", "id", "person"])
+    def test_a_replaced_memory_that_came_back_can_still_be_let_go(self, db, via):
+        """Letting go of it lets go of that one, and leaves the newer in use."""
+        rt = _runtime(db)
+        old, newer = self._came_back(rt)
+
+        if via == "person":
+            assert rt.forget_memory(old, person=True)["id"] == old
+        else:
+            said = rt.correct("", action="forget", **(
+                {"target_id": old} if via == "id" else {"query": "ferry leaves at nine from the old harbour"}
+            ))
+            assert old in said and "Nothing was archived" not in said, said
+
+        assert rt._store.get_engram(old).state == "archived"
+        assert rt._store.get_engram(newer).state == "active"
+
+    @pytest.mark.parametrize("then", ["forget", "correct", "mark_standing"])
+    @pytest.mark.parametrize("who", ["agent", "person"])
+    def test_naming_it_again_never_reaches_the_newer_one(self, db, who, then):
+        """Once it's let go of, its id names something already gone: said
+        again, it neither forgets nor overwrites the memory still in use."""
+        rt = _runtime(db)
+        old, newer = self._came_back(rt)
+        if who == "person":
+            rt.forget_memory(old, person=True)
+        else:
+            rt.correct("", target_id=old, action="forget")
+
+        words = "The ferry to the island is cancelled." if then == "correct" else ""
+        said = rt.correct(words, target_id=old, action="update" if then == "correct" else then)
+
+        assert "Nothing was" in said, said
+        kept = rt._store.get_engram(newer)
+        assert kept.state == "active" and not rt._store.standing_mark(newer)
+        assert "ten from the new pier" in kept.content

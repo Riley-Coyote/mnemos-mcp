@@ -1612,6 +1612,12 @@ def _archived_by_replacement(reason: str) -> bool:
     return bool(action) and action not in _FORGET_ACTIONS
 
 
+def _let_go(reason: str) -> bool:
+    """Whether a memory was put away because someone forgot it: it neither
+    faded there nor was replaced by a correction."""
+    return bool(reason) and reason not in RECALLABLE_ARCHIVE_REASONS and not _archived_by_replacement(reason)
+
+
 def _id_named(text: str) -> str:
     """The id an agent gave, bare, and ``""`` for a word that says there is
     none: that is what leaving the id out is, not an id nothing has."""
@@ -7037,6 +7043,11 @@ class MnemosRuntime:
         correction already replaced is followed to its current version, so
         an old id reaches the pair in use now and never leaves a second
         replacement live beside the first.
+
+        A memory's id names that memory itself while it's in use, and once it
+        has been forgotten, whatever its lineage says. Older code could bring
+        back one a correction had replaced: following it would forget the newer
+        memory instead of the one named, or as well, when it's named twice.
         """
         assert self._store is not None
         scope = self._scope_args()
@@ -7046,7 +7057,10 @@ class MnemosRuntime:
         if note is not None and note.get("entry_kind") != "continuity":
             return "other", note, None, pair_id
         kind = "note" if note is not None and note["id"] == pair_id else "memory"
-        current = self._latest(pair_id)
+        itself = kind == "memory" and engram is not None and (
+            engram.state != "archived" or _let_go(self._store.archive_reason(engram.id) or "")
+        )
+        current = pair_id if itself else self._latest(pair_id)
         if current != pair_id:
             note, engram = self._store.capture_pair(current, **scope)
         return kind, note, engram, current
@@ -7158,10 +7172,17 @@ class MnemosRuntime:
                 note, engram = self._store.capture_pair(key, **self._scope_args())
                 # A correction keeps its lesson. A memory-only withdrawal
                 # can leave a note or lesson to retire, even during this call.
-                if engram is not None and (
-                    engram.lineage.superseded_by
-                    or (engram.state == "archived"
-                        and _archived_by_replacement(self._store.archive_reason(engram.id) or ""))
+                # So could an older Mnemos, which replaced a memory and left its
+                # note active, or brought back one a correction had replaced:
+                # only with nothing of the pair still held is there nothing to
+                # let go of.
+                if (
+                    engram is not None and not self._still_held(engram)
+                    and (
+                        engram.lineage.superseded_by
+                        or _archived_by_replacement(self._store.archive_reason(engram.id) or "")
+                    )
+                    and not self._store.notes_for_engram(engram.id, **self._scope_args())
                 ):
                     return [], []
             notes, memories = self._pair_members(note, engram)
@@ -7382,8 +7403,12 @@ class MnemosRuntime:
             for memory in held:
                 fresh = self._store.get_engram_in_scope(memory.id, **scope)
                 if (
-                    fresh is None or fresh.state != memory.state or not self._still_held(fresh)
-                    or fresh.lineage.superseded_by
+                    fresh is None or not self._still_held(fresh)
+                    # Back from the archive: what was read says it's out of use,
+                    # so it would stay in use beside its replacement. One that
+                    # only went quiet, faded or woke is replaced all the same.
+                    or (memory.state == "archived" and fresh.state != "archived")
+                    or fresh.lineage.superseded_by != memory.lineage.superseded_by
                     or fresh.content != memory.content or fresh.impact != memory.impact
                     or fresh.impact_source != memory.impact_source
                     or self._store.standing_mark(memory.id) != marks.get(memory.id)

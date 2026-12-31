@@ -218,6 +218,70 @@ def test_a_correction_checks_again_after_preparation(db, monkeypatch, via, actio
         other.close()
 
 
+@pytest.mark.parametrize("change", ["wakes", "goes quiet", "fades"])
+def test_a_memory_that_only_wakes_or_fades_meanwhile_is_still_corrected(db, monkeypatch, change):
+    """Upkeep or another session's recall can move a memory while a correction
+    is prepared. It's the same memory with the same words, so the correction
+    is saved, and one version stays in use."""
+    rt = _runtime(db)
+    other = _runtime(db)
+    try:
+        first = rt.capture(ORIGINAL, impact=MEANING).split("Memory ID: ")[1].split()[0]
+        if change == "wakes":
+            memory = rt._store.get_engram(first)
+            memory.state = "dormant"
+            rt._store.save_engram(memory)
+        prepare = rt._encoder.prepare
+
+        def moved_meanwhile(**kwargs):
+            replacement = prepare(**kwargs)
+            other._ensure_init()
+            memory = other._store.get_engram(first)
+            if change == "wakes":
+                assert ORIGINAL in other.recall(first)
+                assert other._store.get_engram(first).state == "active"
+            elif change == "goes quiet":
+                memory.state = "dormant"
+                other._store.save_fading([memory])
+                assert other._store.get_engram(first).state == "dormant"
+            else:
+                other._store.archive_engram(memory, reason="decay_below_threshold")
+            return replacement
+
+        monkeypatch.setattr(rt._encoder, "prepare", moved_meanwhile)
+        rt.correct(CORRECTED, target_id=first)
+
+        assert _live(db, "Lisbon") == (MEANING, "agent")
+        assert _live(db, "five weeks") == (MEANING, "agent")
+        assert rt._store.archive_reason(first) == "simple_correction_update"
+    finally:
+        rt.close()
+        other.close()
+
+
+def test_correcting_a_replaced_memory_that_came_back_replaces_that_one(db):
+    """Older code could bring back a memory a correction had replaced. Naming
+    it corrects the words that were named, not the newer version's."""
+    rt = _runtime(db)
+    try:
+        old = rt.capture(ORIGINAL).split("Memory ID: ")[1].split()[0]
+        rt.correct("The Porto fellowship is for painters.", target_id=old)
+        memory = rt._store.get_engram(old)
+        newer = memory.lineage.superseded_by
+        assert newer
+        memory.state = "active"
+        rt._store.save_engram(memory)
+
+        rt.correct(CORRECTED, target_id=old)
+
+        assert rt._store.get_engram(old).state == "archived"
+        assert rt._store.get_engram(newer).state == "active"
+        _live(db, "Lisbon")
+        _live(db, "five weeks")
+    finally:
+        rt.close()
+
+
 def test_direct_recall_distinguishes_a_lesson_from_a_persons_correction(db):
     rt = _runtime(db)
     try:
