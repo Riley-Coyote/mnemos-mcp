@@ -28,7 +28,7 @@ import sys
 import anyio
 import pytest
 
-from mnemos.simple_runtime import MnemosRuntime
+from mnemos.simple_runtime import MnemosRuntime, NothingChanged
 from mnemos.mcp_compat import wire
 
 ORIGINAL = "She got a writing residency in Lisbon: six weeks, starting in March."
@@ -51,6 +51,171 @@ def db(tmp_path):
 
 def _runtime(db):
     return MnemosRuntime(db_path=db, agent_id="t", person_id="p", project_scope="g")
+
+
+@pytest.mark.parametrize("person", [True, False], ids=["person", "agent"])
+def test_a_late_edit_cannot_follow_a_correction_into_a_forget(db, person, monkeypatch):
+    rt = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        old_note = saved.split("Continuity note ID: ")[1].split()[0]
+        updated = rt.correct(CORRECTED, target_id=first)
+        latest = re.search(r"captured correction (engram_\w+)", updated)[1]
+        note = updated.split("Continuity note ID: ")[1].split()[0]
+        rt.capture("The copper kettle is in the kitchen.")
+        if person:
+            rt.forget_memory(latest, person=True)
+        else:
+            rt.correct("", target_id=latest, action="forget")
+    finally:
+        rt.close()
+
+    rt = _runtime(db)
+    try:
+        rt._ensure_init()
+
+        def unexpected_prepare(**kwargs):
+            pytest.fail("A withdrawn target reached the encoder")
+
+        monkeypatch.setattr(rt._encoder, "prepare", unexpected_prepare)
+        for target in (first, latest, old_note, note):
+            reply = rt.correct("Late edit.", target_id=target, query="copper kettle", impact=NEW_MEANING)
+            assert "no longer held" in reply
+        assert _live(db, "copper kettle")
+    finally:
+        rt.close()
+
+
+def _correction_with_lesson(rt):
+    first = rt.capture(ORIGINAL).split("Memory ID: ")[1].split()[0]
+    reply = rt.correct(CORRECTED, target_id=first, impact=NEW_MEANING)
+    memory = re.search(r"captured correction (engram_\w+)", reply)[1]
+    note = reply.split("Continuity note ID: ")[1].split()[0]
+    lesson = re.search(r"lesson about the mistake: (engram_\w+)", reply)[1]
+    return memory, note, lesson
+
+
+def test_forget_cleans_up_a_live_note_when_only_its_memory_was_archived(db):
+    rt = _runtime(db)
+    try:
+        memory, note, lesson = _correction_with_lesson(rt)
+        # The advanced forget tool archives the memory on its own.
+        rt._store.archive_engram(rt._store.get_engram(memory), reason="user_requested")
+        rt.correct("", target_id=note, action="forget")
+        assert not rt._store.get_hypomnema_entry(note, **rt._scope_args())["active"]
+        assert rt._store.get_engram(lesson).state == "archived"
+    finally:
+        rt.close()
+
+
+@pytest.mark.parametrize("via", ["person", "query", "faded", "faded-older"])
+def test_forget_losing_to_an_edit_leaves_the_lesson_alone(db, monkeypatch, via):
+    rt, other = _runtime(db), _runtime(db)
+    try:
+        current, _, lesson = _correction_with_lesson(rt)
+        faded = via in ("faded", "faded-older")
+        if faded:
+            rt._store.archive_engram(rt._store.get_engram(current), reason="decay_below_threshold")
+        if via == "faded-older":
+            monkeypatch.setattr(other, "_older_than_store", lambda: 999)
+        begin = rt._store._begin_immediate
+
+        def edit_before_lock():
+            monkeypatch.setattr(rt._store, "_begin_immediate", begin)
+            if faded:
+                other.correct("The residency starts in May.", target_id=current)
+            else:
+                other.correct_memory(current, "The residency starts in May.", person=True)
+            begin()
+
+        monkeypatch.setattr(rt._store, "_begin_immediate", edit_before_lock)
+        if via == "person":
+            with pytest.raises(NothingChanged):
+                rt.forget_memory(current, person=True)
+        else:
+            reply = rt.correct("", query=QUERY, action="forget")
+            assert "Nothing was archived" in reply
+        assert rt._store.get_engram(lesson).state == "active"
+        assert _live(db, "starts in May") == (NEW_MEANING, "agent")
+    finally:
+        rt.close()
+        other.close()
+
+
+def test_a_natural_fade_still_allows_correction(db):
+    rt = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        note = saved.split("Continuity note ID: ")[1].split()[0]
+        rt._store.archive_hypomnema_entry(note, reason="expired", **rt._scope_args())
+        rt._store.archive_engram(rt._store.get_engram(first), reason="decay_below_threshold")
+        rt.correct(CORRECTED, target_id=first)
+        assert _live(db, "five weeks") == (MEANING, "agent")
+    finally:
+        rt.close()
+
+
+def test_recall_during_a_correction_cannot_leave_two_live_memories(db, monkeypatch):
+    rt = _runtime(db)
+    other = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        rt._store.archive_engram(rt._store.get_engram(first), reason="decay_below_threshold")
+        prepare = rt._encoder.prepare
+
+        def recall_during_edit(**kwargs):
+            replacement = prepare(**kwargs)
+            assert ORIGINAL in other.recall(first)
+            assert other._store.get_engram(first).state == "active"
+            return replacement
+
+        monkeypatch.setattr(rt._encoder, "prepare", recall_during_edit)
+        reply = rt.correct(CORRECTED, target_id=first)
+        assert _live(db, "Lisbon") == (MEANING, "agent")
+        assert "changed" in reply
+    finally:
+        rt.close()
+        other.close()
+
+
+@pytest.mark.parametrize("via", ["id", "query", "person"])
+@pytest.mark.parametrize("action", ["forget", "update", "mark_standing"])
+def test_a_correction_checks_again_after_preparation(db, monkeypatch, via, action):
+    rt = _runtime(db)
+    other = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL, impact=MEANING)
+        first = saved.split("Memory ID: ")[1].split()[0]
+        prepare = rt._encoder.prepare
+
+        def competing_write(**kwargs):
+            replacement = prepare(**kwargs)
+            other.correct(CORRECTED if action == "update" else "", target_id=first, action=action)
+            return replacement
+
+        monkeypatch.setattr(rt._encoder, "prepare", competing_write)
+        if via == "person":
+            with pytest.raises(NothingChanged, match="changed"):
+                rt.correct_memory(first, "Too late.", person=True)
+        else:
+            target = {"query": QUERY} if via == "query" else {"target_id": first}
+            assert "changed" in rt.correct("Too late.", **target)
+        if action == "mark_standing":
+            assert rt._store.standing_mark(first)
+            assert _live(db, ORIGINAL) == (MEANING, "agent")
+        else:
+            assert rt._store.archive_reason(first) == f"simple_correction_{action}"
+            if action == "update":
+                assert _live(db, "five weeks") == (MEANING, "agent")
+        with sqlite3.connect(db) as conn:
+            assert not conn.execute("SELECT 1 FROM engrams WHERE content = 'Too late.'").fetchone()
+            assert not conn.execute("SELECT 1 FROM hypomnema_entries WHERE content = 'Too late.'").fetchone()
+    finally:
+        rt.close()
+        other.close()
 
 
 def test_direct_recall_distinguishes_a_lesson_from_a_persons_correction(db):

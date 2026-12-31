@@ -21,7 +21,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1604,6 +1604,14 @@ _ID_LABEL = re.compile(r"^id\s*[=:]\s*", re.IGNORECASE)
 _NO_ID = frozenset({"none", "null", "nil", "n/a", "na", "undefined", "unknown", "-", "--"})
 
 
+def _archived_by_replacement(reason: str) -> bool:
+    """Older writers record the correction action even without a successor link."""
+    if not reason.startswith("simple_correction_"):
+        return False
+    action = reason.removeprefix("simple_correction_")
+    return bool(action) and action not in _FORGET_ACTIONS
+
+
 def _id_named(text: str) -> str:
     """The id an agent gave, bare, and ``""`` for a word that says there is
     none: that is what leaving the id out is, not an id nothing has."""
@@ -2618,11 +2626,7 @@ class MnemosRuntime:
                 self._plain(self._memory_words(row["content_at_encoding"])),
             }
             reason = str(row["archive_reason"] or "") if row["state"] == "archived" else ""
-            action = (
-                reason.removeprefix("simple_correction_")
-                if reason.startswith("simple_correction_") else ""
-            )
-            if action and action not in _FORGET_ACTIONS:
+            if _archived_by_replacement(reason):
                 # A correction replaced its memory.
                 later = replacement(row)
                 if later is None or later["state"] not in ("active", "dormant") or later["notes"]:
@@ -4693,6 +4697,8 @@ class MnemosRuntime:
             note, named, action="forget", corrector=author, session=harness_session(), reason="",
             lessons=False,
         )
+        if named.id not in memories:
+            return "Recorded, but nothing was let go: the memory is already archived."
         for memory_id in memories:
             self._traced_write(memory_id)
         return f"Let go: no longer true. It's archived, never deleted.\n  Memory: {words}"
@@ -6091,7 +6097,7 @@ class MnemosRuntime:
                 return self._replaced_by(note_id, "Note")
             brought = self._bring_back_memory_of(note)
             if brought is None:
-                return ""
+                return self._replaced_by(note_id, "Note")
             lines = [
                 f"Note {note_id}, {note_signature(note)}, {_age_text(note['created_at'])}{origin_suffix(note)}:",
                 note["content"],
@@ -6106,9 +6112,9 @@ class MnemosRuntime:
                 # Only decay's door opens back. What the agent forgot, or
                 # replaced with a correction, it closed on purpose; a
                 # replaced one names what replaced it.
-                if self._store.archive_reason(note_id) not in RECALLABLE_ARCHIVE_REASONS:
-                    return self._replaced_by(note_id, "Memory")
                 engram = self._restore_faded(engram)
+                if engram is None:
+                    return self._replaced_by(note_id, "Memory")
             quiet = engram.state == "dormant"
             kind = "Lesson" if {"lesson", "distilled"} & set(engram.tags or []) else "Memory"
             by = self._signer()(engram)
@@ -6194,9 +6200,9 @@ class MnemosRuntime:
             return ""
         faded = engram.state == "archived"
         if faded:
-            if self._store.archive_reason(engram.id) not in RECALLABLE_ARCHIVE_REASONS:
-                return None
             engram = self._restore_faded(engram)
+            if engram is None:
+                return None
         if engram.state in ("active", "dormant"):
             self._reinforce_returned(
                 note["id"], [RetrievalResult(engram=engram, score=1.0, retrieval_path="id")],
@@ -6235,18 +6241,27 @@ class MnemosRuntime:
             f"is {label.lower()} {current}; recall that id to read it."
         )
 
-    def _restore_faded(self, engram: Engram) -> Engram:
-        """Bring a memory that faded into the archive back (``resharpen``), and
-        return it as it now stands. Code older than the store leaves it where
-        it is: restoring applies this version's rules to what it restores."""
+    def _restore_faded(self, engram: Engram) -> Engram | None:
+        """Return only a memory that still qualifies for recovery.
+
+        A forget or correction can change the reason while the memory stays
+        archived. Check it under the same write lock that restores the row.
+        """
         assert self._store is not None
-        if self._older_than_store() is not None:
-            return engram
-        restored = resharpen(self._store, engram.id)
-        if restored is None:
-            return engram
-        self._traced_write(restored.id)
-        return restored
+        with self._store.transaction() if not self._read_only else nullcontext():
+            current = self._store.get_engram_in_scope(engram.id, **self._scope_args())
+            if current is None or current.lineage.superseded_by:
+                return None
+            if current.state != "archived":
+                return current  # Another recall already brought it back.
+            if self._store.archive_reason(current.id) not in RECALLABLE_ARCHIVE_REASONS:
+                return None
+            if self._read_only or self._older_than_store() is not None:
+                return current
+            restored = resharpen(self._store, current.id)
+            if restored is not None:
+                self._traced_write(restored.id)
+            return restored
 
     def _faded_matches(self, query: str, max_results: int) -> list[Engram]:
         """The memories that faded into the archive and that ``query`` names,
@@ -6728,9 +6743,10 @@ class MnemosRuntime:
         ]
         restoring = _archive_rows(max_results) if include_archived else 0
         faded = self._faded_matches(query, restoring) if restoring else []
+        restored = [row for match in faded if (row := self._restore_faded(match)) is not None]
 
         words_only = self._searched_by_words_only()
-        if not found and not faded:
+        if not found and not restored:
             said = (
                 "No relevant continuity found, in memory or in the archive."
                 if include_archived else "No relevant continuity found."
@@ -6765,8 +6781,7 @@ class MnemosRuntime:
             lines.extend(["", "Notes:"])
             lines.extend(_format_note(result, query) for result in notes)
         returned = list(memories)
-        if faded:
-            restored = [self._restore_faded(engram) for engram in faded]
+        if restored:
             self._traced_read(*(engram.id for engram in restored))
             one = len(restored) == 1
             lines.extend(["", "From the archive:"])
@@ -6794,7 +6809,7 @@ class MnemosRuntime:
         # beside it while it is among those.
         if reinforce and (still_current is None or still_current()):
             self._reinforce_returned(query, returned)
-        self.last_recall_rows = len(found) + len(faded)
+        self.last_recall_rows = len(found) + len(restored)
         return "\n".join(lines)
 
     def _recall_rows(self, query: str, max_results: int) -> list[RetrievalResult]:
@@ -7135,8 +7150,21 @@ class MnemosRuntime:
         lesson. The agent's verdict that a memory is no longer true passes
         False: what it taught may still hold after the fact has changed."""
         assert self._store is not None
-        notes, memories = self._pair_members(note, engram)
         with self._store.transaction():
+            # Recall may have restored the memory since the forget selected it.
+            # Retire the pair as it stands now, not a stale archived copy.
+            if engram is not None or note is not None:
+                key = engram.id if engram is not None else note["id"]
+                note, engram = self._store.capture_pair(key, **self._scope_args())
+                # A correction keeps its lesson. A memory-only withdrawal
+                # can leave a note or lesson to retire, even during this call.
+                if engram is not None and (
+                    engram.lineage.superseded_by
+                    or (engram.state == "archived"
+                        and _archived_by_replacement(self._store.archive_reason(engram.id) or ""))
+                ):
+                    return [], []
+            notes, memories = self._pair_members(note, engram)
             taught = self._lessons_taught_only_by(memories) if lessons else []
             return self._retire(
                 notes, memories + taught, action=action, corrector=corrector, session=session,
@@ -7281,6 +7309,10 @@ class MnemosRuntime:
         notes, memories = self._pair_members(note, engram)
         held = [memory for memory in memories if self._still_held(memory)]
         live_notes = [entry for entry in notes if entry.get("active")]
+        # A paired note cannot authorize replacing a withdrawn memory.
+        # A note on its own can still be corrected while active.
+        if len(held) != len(memories) or not (held or live_notes):
+            raise NothingChanged("Nothing was saved. This memory is no longer held.")
         # What it meant, carried unless the agent says otherwise: this pair's
         # memory first, then any other it still held.
         meanings = sorted(held, key=lambda memory: engram is None or memory.id != engram.id)
@@ -7298,8 +7330,8 @@ class MnemosRuntime:
         # replacement carries the mark in force, signed as it was. Without it,
         # correcting a rule would quietly take it out of every briefing. Code
         # older than the store leaves the mark with the memory it retires.
-        marks = [found for found in map(self._store.standing_mark, [m.id for m in held]) if found]
-        carried = max(marks, key=lambda found: found["at"]) if marks and not older else None
+        marks = {m.id: mark for m in held if (mark := self._store.standing_mark(m.id))}
+        carried = max(marks.values(), key=lambda found: found["at"]) if marks and not older else None
 
         text = correction.strip()
         replacement = self._encoder.prepare(
@@ -7343,6 +7375,27 @@ class MnemosRuntime:
 
         lesson_id: str | None = None
         with self._store.transaction():
+            # Preparation runs outside the write lock. Check the inputs again
+            # before saving even a lesson from the version we read.
+            changed = "Nothing was saved. The memory or its standing changed during correction."
+            scope = self._scope_args()
+            for memory in held:
+                fresh = self._store.get_engram_in_scope(memory.id, **scope)
+                if (
+                    fresh is None or fresh.state != memory.state or not self._still_held(fresh)
+                    or fresh.lineage.superseded_by
+                    or fresh.content != memory.content or fresh.impact != memory.impact
+                    or fresh.impact_source != memory.impact_source
+                    or self._store.standing_mark(memory.id) != marks.get(memory.id)
+                ):
+                    raise NothingChanged(changed)
+            for entry in live_notes:
+                current = self._store.get_hypomnema_entry(entry["id"], active_only=True, **scope)
+                if (
+                    current is None or current["content"] != entry["content"]
+                    or self._store.pair_memory_id(current) != self._store.pair_memory_id(entry)
+                ):
+                    raise NothingChanged(changed)
             taught = [] if older else [self._keep_what_it_taught(memory) for memory in anothers]
             retired_notes, retired_memories = self._retire(
                 notes, memories, action=action, corrector=corrector, session=session, query=query,
@@ -7394,8 +7447,6 @@ class MnemosRuntime:
             said_lines.append(f"What it means now became a lesson about the mistake: {lesson_id}")
         elif (impact or "").strip() and older:
             said_lines.append("Filing it as a lesson waits for current Mnemos.")
-        if not retired_notes and not retired_memories:
-            said_lines.append("Nothing in use still held the old words, so nothing was archived.")
         return {"note_id": note_id, "engram_id": replacement.id, "lines": said_lines}
 
     def _keep_what_it_taught(self, memory: Engram) -> str:
@@ -7782,7 +7833,10 @@ class MnemosRuntime:
                     )
                     retired_memories, lessons = self._without_lessons(retired_memories, engram)
                     if not retired_notes and not retired_memories:
-                        lines = [f"Nothing was archived: {label.lower()} {current} was already archived."]
+                        if lessons:
+                            lines = [f"{label} {current} was already archived."]
+                        else:
+                            lines = [f"Nothing was archived: {label.lower()} {current} was already archived."]
                     elif kind == "note":
                         lines = [f"Archived continuity note {current}."]
                         if retired_memories:
@@ -7796,12 +7850,12 @@ class MnemosRuntime:
 
                 by_note = kind == "note"
                 # What it means: the agent's words, carried, or nothing.
-                result = self._replace_pair(
-                    note, engram, correction, impact,
-                    action=action,
-                    older=older,
-                    **signing,
-                )
+                try:
+                    result = self._replace_pair(
+                        note, engram, correction, impact, action=action, older=older, **signing,
+                    )
+                except NothingChanged as why:
+                    return str(why)
                 if by_note:
                     lines = [
                         f"Updated continuity note {current}.",
@@ -7877,9 +7931,11 @@ class MnemosRuntime:
                     maintenance = self._maintain_after_saving(f"correction of note {note['id']}")
                     return "\n".join([said, "Maintenance:", _indent(maintenance), *also])
                 if forget:
-                    _retired_notes, retired_memories = self._forget_pair(
+                    retired_notes, retired_memories = self._forget_pair(
                         note, engram, action=action, query=query_text, **signing,
                     )
+                    if not retired_notes and not retired_memories:
+                        return "Nothing was archived. The matching note is no longer held."
                     maintenance = self._maintain_after_saving(f"forget of note {match['id']}")
                     retired_memories, lessons = self._without_lessons(retired_memories, engram)
                     lines = [f"Archived closest continuity note {match['id']}."]
@@ -7888,13 +7944,13 @@ class MnemosRuntime:
                     lines += self._lessons_line(lessons)
                     return "\n".join([*lines, "Maintenance:", _indent(maintenance)])
 
-                result = self._replace_pair(
-                    note, engram, correction, impact,
-                    action=action,
-                    older=older,
-                    query=query_text,
-                    **signing,
-                )
+                try:
+                    result = self._replace_pair(
+                        note, engram, correction, impact,
+                        action=action, older=older, query=query_text, **signing,
+                    )
+                except NothingChanged as why:
+                    return str(why)
                 maintenance = self._maintain_after_saving(f"correction {result['engram_id']}")
                 return "\n".join([
                     f"Updated closest continuity note {match['id']}.",
@@ -7922,6 +7978,8 @@ class MnemosRuntime:
                 retired_notes, retired_memories = self._forget_pair(
                     None, engram, action=action, **signing,
                 )
+                if not retired_notes and not retired_memories:
+                    return "Nothing was archived. The matching memory is no longer held."
                 lines = [f"Archived closest matching memory {engram.id}."]
                 if retired_notes:
                     lines.append(f"Its continuity note {', '.join(retired_notes)} was archived with it.")
@@ -8096,14 +8154,14 @@ class MnemosRuntime:
         theirs = "" if person else anothers_lesson(engram, corrector, self._names())
         if theirs:
             raise NothingChanged(theirs)
-        _notes, memories = self._forget_pair(
+        notes, memories = self._forget_pair(
             note, engram,
             action="forget",
             corrector=corrector,
             session=session,
             reason=FORGOTTEN_BY_PERSON if person else "",
         )
-        if engram.id not in memories:
+        if not notes and not memories:
             raise NothingChanged(f"Memory {engram.id} is already archived.")
         return {
             "id": engram.id,

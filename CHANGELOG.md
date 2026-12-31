@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A late correction can no longer replace a forgotten memory. If the memory
+  is withdrawn, replaced or changes state or standing while a correction
+  is being prepared, the correction stops before saving. A memory that faded
+  naturally can still be corrected.
+- If recall and a forget or correction overlap, recall can no longer bring
+  the withdrawn memory back from the archive. Both fixes share the maintenance
+  rule increase from 30 to 31.
+  Restart open sessions and workers together after upgrading. Older sessions
+  can still accept corrections even when they can no longer run upkeep.
+
 ## 0.9.0 (2026-12-28)
 
 **If your agent has an hour of its own on Linux, update.** The first two entries say why.

@@ -278,6 +278,65 @@ class TestForgetTakesTheLessonItAloneTaught:
         assert lesson_id in said
         assert self.CODE not in rt.recall(self.CODE)
 
+    @pytest.mark.parametrize("paired", [True, False], ids=["inactive-note", "no-note"])
+    def test_forget_finishes_cleaning_up_a_memory_archived_on_its_own(self, db, paired):
+        rt = _runtime(db)
+        rt.introduce(agent_model="claude-opus-5")
+        memory_id, lesson_id = self._memory_with_lesson(rt, f"The code {self.CODE} opens the studio door.")
+        store = rt._store
+        note, memory = store.capture_pair(memory_id, **rt._scope_args())
+        store.archive_hypomnema_entry(note["id"], reason="expired", **rt._scope_args())
+        if not paired:
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "UPDATE hypomnema_entries SET graduated_to_engram_id = NULL WHERE id = ?",
+                    (note["id"],),
+                )
+        # Advanced mnemos_forget archives the memory alone.
+        store.archive_engram(memory, reason="user_requested")
+        assert lesson_id in rt.recall(self.CODE)
+
+        said = rt.correct(correction="", target_id=memory_id, action="forget")
+
+        assert self.CODE not in rt.recall("studio door")
+        assert store.get_engram(lesson_id).state == "archived"
+        assert store.archive_reason(memory_id) == "user_requested"
+        assert lesson_id in said and "Nothing was archived" not in said
+        assert "Nothing was archived" in rt.correct(correction="", target_id=memory_id, action="forget")
+
+    @pytest.mark.parametrize("via", ["id", "note", "query", "person"])
+    def test_forget_finishes_when_another_writer_archives_only_the_memory(self, db, monkeypatch, via):
+        rt, writer = _runtime(db), _runtime(db)
+        try:
+            rt.introduce(agent_model="claude-opus-5")
+            memory_id, lesson_id = self._memory_with_lesson(rt, f"The code {self.CODE} opens the studio door.")
+            store = rt._store
+            note, _ = store.capture_pair(memory_id, **rt._scope_args())
+            begin = store._begin_immediate
+
+            def archive_before_lock():
+                monkeypatch.setattr(store, "_begin_immediate", begin)
+                writer._ensure_init()
+                other = writer._store
+                other.archive_engram(other.get_engram(memory_id), reason="user_requested")
+                begin()
+
+            monkeypatch.setattr(store, "_begin_immediate", archive_before_lock)
+            if via == "person":
+                assert rt.forget_memory(memory_id, person=True)["state"] == "archived"
+            else:
+                target_id = note["id"] if via == "note" else memory_id
+                target = {"query": "studio door"} if via == "query" else {"target_id": target_id}
+                said = rt.correct("", action="forget", **target)
+                assert lesson_id in said and "Nothing was archived" not in said
+            assert not store.get_hypomnema_entry(note["id"], **rt._scope_args())["active"]
+            assert store.get_engram(lesson_id).state == "archived"
+            assert store.archive_reason(memory_id) == "user_requested"
+            assert self.CODE not in writer.recall("studio door")
+        finally:
+            rt.close()
+            writer.close()
+
     def test_the_persons_forget_takes_it_too(self, db):
         rt = _runtime(db)
         rt.introduce(agent_model="claude-opus-5")

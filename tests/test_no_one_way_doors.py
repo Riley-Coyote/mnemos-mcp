@@ -550,6 +550,73 @@ def test_a_faded_memory_comes_back_by_its_id(tmp_path):
         runtime.close()
 
 
+@pytest.mark.parametrize("route", ["memory", "note", "words"])
+@pytest.mark.parametrize("action", ["forget", "update", "recall"])
+def test_recall_checks_what_happened_after_selection(tmp_path, monkeypatch, route, action):
+    db = tmp_path / "memory.db"
+    reader, writer = _runtime(db), _runtime(db)
+    try:
+        saved = reader.capture(FERRY)
+        ferry = _memory_id(saved)
+        note = saved.split("Continuity note ID: ")[1].split()[0]
+        _fade(db, ferry)
+        begin = reader._store._begin_immediate
+        reason = f"simple_correction_{action}"
+
+        def act_before_lock():
+            monkeypatch.setattr(reader._store, "_begin_immediate", begin)
+            if action == "recall":
+                assert FERRY in writer.recall(ferry)
+            else:
+                writer.correct(HARBOUR if action == "update" else "", target_id=ferry, action=action)
+                assert _archive_rows(db, ferry) == [(reason,)]
+            begin()
+
+        monkeypatch.setattr(reader._store, "_begin_immediate", act_before_lock)
+        query = {"memory": ferry, "note": note, "words": "ferry timetable"}[route]
+        shown = reader.recall(query, include_archived=route == "words")
+        if action == "recall":
+            assert FERRY_SHOWN in shown
+            assert reader.last_recall_rows == 1
+            assert _row(db, ferry, "state")["state"] == "active"
+            return
+        assert _archive_rows(db, ferry) == [(reason,)]
+        assert _row(db, ferry, "state")["state"] == "archived"
+        assert not _indexed(db, ferry)
+        assert FERRY_SHOWN not in shown
+        assert "From the archive:" not in shown
+        if route == "words":
+            assert reader.last_recall_rows == 0
+        elif action == "update":
+            assert "was replaced by a correction" in shown
+    finally:
+        reader.close()
+        writer.close()
+
+
+def test_forget_still_retires_a_memory_recalled_before_the_lock(tmp_path, monkeypatch):
+    db, (ferry,) = _stored(tmp_path, FERRY)
+    _fade(db, ferry)
+    reader, writer = _runtime(db), _runtime(db)
+    try:
+        writer._ensure_init()
+        begin = writer._store._begin_immediate
+
+        def recall_before_lock():
+            monkeypatch.setattr(writer._store, "_begin_immediate", begin)
+            assert FERRY in reader.recall(ferry)
+            assert _row(db, ferry, "state")["state"] == "active"
+            begin()
+
+        monkeypatch.setattr(writer._store, "_begin_immediate", recall_before_lock)
+        writer.correct("", target_id=ferry, action="forget")
+        assert _archive_rows(db, ferry) == [("simple_correction_forget",)]
+        assert FERRY_SHOWN not in reader.recall(ferry)
+    finally:
+        reader.close()
+        writer.close()
+
+
 def test_include_archived_reaches_what_faded_and_nothing_forgotten(tmp_path):
     faded_text = "The harbour ledger lives in the blue binder on the shelf."
     forgotten_text = "The harbour ledger password is written on a sticky note."
