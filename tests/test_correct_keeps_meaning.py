@@ -282,6 +282,56 @@ def test_correcting_a_replaced_memory_that_came_back_replaces_that_one(db):
         rt.close()
 
 
+@pytest.mark.parametrize("another", [True, False], ids=["another-note", "no-other-note"])
+@pytest.mark.parametrize("reason", ["user_requested", "simple_correction_update"])
+def test_words_that_name_a_withdrawn_memory_reach_the_one_still_held(db, reason, another):
+    """The advanced forget, and a correction made by 0.3, put a memory away and
+    left its note active. A correction by words that name that note first lands
+    on the next one they name, or is captured: the agent's words are kept."""
+    rt = _runtime(db)
+    try:
+        gone = rt.capture(ORIGINAL).split("Memory ID: ")[1].split()[0]
+        if another:
+            held = rt.capture("The Lisbon residency starts in May.").split("Memory ID: ")[1].split()[0]
+        rt._store.archive_engram(rt._store.get_engram(gone), reason=reason)
+
+        said = rt.correct(CORRECTED, query="writing residency in Lisbon")
+
+        assert "Nothing was saved" not in said
+        _live(db, "five weeks")
+        assert rt._store.archive_reason(gone) == reason
+        if another:
+            assert rt._store.archive_reason(held) == "simple_correction_update"
+            _live(db, "Lisbon")
+        else:
+            assert "captured as new continuity" in said
+    finally:
+        rt.close()
+
+
+def test_many_withdrawn_notes_never_hide_the_one_still_held(db):
+    """They're left out before the search counts to its limit, not after."""
+    query = "writing residency in Lisbon this spring"
+    rt = _runtime(db)
+    try:
+        saved = rt.capture(ORIGINAL)
+        held = saved.split("Memory ID: ")[1].split()[0]
+        note = saved.split("Continuity note ID: ")[1].split()[0]
+        for number in range(12):
+            gone = rt.capture(f"The writing residency in Lisbon this spring, {number}.")
+            gone = gone.split("Memory ID: ")[1].split()[0]
+            rt._store.archive_engram(rt._store.get_engram(gone), reason="user_requested")
+        closest = rt._store.search_hypomnema(query, **rt._scope_args(), limit=10, live_only=False)
+        assert note not in {found["id"] for found in closest}, "premise: ten withdrawn notes come first"
+
+        rt.correct(CORRECTED, query=query)
+
+        assert rt._store.archive_reason(held) == "simple_correction_update"
+        _live(db, "Lisbon")
+    finally:
+        rt.close()
+
+
 def test_direct_recall_distinguishes_a_lesson_from_a_persons_correction(db):
     rt = _runtime(db)
     try:

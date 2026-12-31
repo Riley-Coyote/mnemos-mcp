@@ -7920,12 +7920,17 @@ class MnemosRuntime:
             # pair that went quiet or faded still holds the words, and left in
             # place it would come back beside the correction when woken. A
             # pair an earlier correction retired has an inactive note.
+            # A memory let go of or replaced on its own leaves its note active
+            # but out of use with it. A correction lands on the next note the
+            # words name, or is captured, and is never lost to that one
+            # (``held_only``). A forget still finishes putting it away.
             matches = _named_matches(query_text, self._store.search_hypomnema(
                 query_text,
                 **self._scope_args(),
                 limit=10,
                 exclude_kinds=("handoff",),
                 live_only=False,
+                held_only=not forget,
             ), lambda note: note.get("content") or "")
             if matches:
                 match = matches[0]

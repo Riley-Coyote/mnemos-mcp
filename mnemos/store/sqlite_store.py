@@ -321,6 +321,13 @@ _NOTE_MEMORY_JOIN = "LEFT JOIN engrams m ON m.id = h.graduated_to_engram_id"
 # of its own (a handoff, a report, an answer kept open, a note that only
 # references a memory) is live while it is active.
 _NOTE_LIVE = "h.active = 1 AND (m.id IS NULL OR m.state NOT IN ('dormant', 'archived'))"
+# A note whose words are still there to correct: its memory, if it has one, is
+# in use or only faded, not let go of or replaced on its own.
+_NOTE_HELD = (
+    "(m.id IS NULL OR m.state != 'archived' OR EXISTS ("
+    "SELECT 1 FROM archive a WHERE a.id = m.id AND a.archive_reason IN "
+    f"({', '.join('?' for _ in RECALLABLE_ARCHIVE_REASONS)})))"
+)
 # A note's own words, for a query that holds it as ``h``: its content without
 # a reflection added to it later (the runtime appends one after a blank line,
 # as "What this changed: ...").
@@ -4145,6 +4152,7 @@ class EngramStore:
         include_inactive: bool = False,
         exclude_kinds: tuple[str, ...] = (),
         live_only: bool = True,
+        held_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Search scoped hypomnema entries by text, confidence, and salience.
 
@@ -4158,8 +4166,9 @@ class EngramStore:
         it, and comes back when it does. ``live_only=False`` searches every
         active note, whatever its memory's state, for finding what a
         correction or a forget names: a pair that went quiet still holds its
-        words, and waking it would bring them back. ``include_inactive``
-        searches every note.
+        words, and waking it would bring them back. ``held_only`` leaves out,
+        before the limit, a note whose memory was let go of or replaced without
+        it (``_NOTE_HELD``). ``include_inactive`` searches every note.
         """
         conn = self._get_conn()
         sql = (
@@ -4169,6 +4178,9 @@ class EngramStore:
         params: list[Any] = [agent_id, person_id, project_scope]
         if not include_inactive:
             sql += f" AND {_NOTE_LIVE}" if live_only else " AND h.active = 1"
+        if held_only:
+            sql += f" AND {_NOTE_HELD}"
+            params.extend(RECALLABLE_ARCHIVE_REASONS)
         kinds = [kind for kind in exclude_kinds if kind in VALID_HYPO_ENTRY_KINDS]
         if kinds:
             sql += f" AND h.entry_kind NOT IN ({', '.join('?' for _ in kinds)})"
