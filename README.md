@@ -102,11 +102,14 @@ that the memory will carry, and with your yes sets up whatever isn't.
 
 Mnemos needs Python 3.10 or newer. Install it where it will stay: the hooks
 call the `mnemos` that set them up, by its full path. The `embeddings` extra
-brings the local model's libraries, PyTorch among them (several hundred MB), and
-`mnemos embeddings download` fetches the model once (about 90 MB). Meaning search
-needs both: without either, Mnemos still works, but recall matches words only,
-and the agent's wake and an empty recall say so. `mnemos doctor` shows which
-you have (`Semantic:`).
+brings the local model's libraries, PyTorch among them, and `mnemos embeddings
+download` fetches the model once (about 90 MB). On a Mac or Windows the libraries
+are a download of 200 to 250 MB. On Linux they're over 3 GB, because pip brings
+PyTorch's graphics-card libraries too: [the processor-only install][meaning] is
+about 350 MB, and it's all Mnemos needs. Meaning search needs both the libraries
+and the model: without either, Mnemos still works, but recall matches words only,
+and the agent's wake and an empty recall say so. `mnemos doctor` shows which you
+have (`Semantic:`).
 
 It runs on macOS and Linux. On Windows the memory and its tools work; the
 scheduled parts need macOS or Linux. [The guide][guide] has every setup, and
@@ -335,6 +338,7 @@ keeps its notice, in the NOTICE.
 [pypi]: https://pypi.org/project/mnemos-continuity/
 [tests]: https://github.com/Riley-Coyote/mnemos-mcp/actions/workflows/release-hardening.yml
 [guide]: https://github.com/Riley-Coyote/mnemos-mcp/blob/main/docs/guide.md
+[meaning]: https://github.com/Riley-Coyote/mnemos-mcp/blob/main/docs/guide.md#meaning-search
 [setup]: https://github.com/Riley-Coyote/mnemos-mcp/blob/main/SETUP.md
 [privacy]: https://github.com/Riley-Coyote/mnemos-mcp/blob/main/docs/privacy-security.md
 [hermes]: https://github.com/Riley-Coyote/mnemos-mcp/blob/main/HERMES_INSTALL.md

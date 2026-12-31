@@ -27,14 +27,25 @@ pip install -e ".[mcp,embeddings]"
 mnemos embeddings download
 ```
 
+On Linux, pip also brings PyTorch's graphics-card libraries, over 3 GB in all.
+Mnemos doesn't need them; this installs without them, about 350 MB:
+
+```bash
+pipx install "mnemos-continuity[mcp,embeddings]" \
+  --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"
+```
+
 Mnemos needs Python 3.10 or newer. The `embeddings` extra brings the local
-model's libraries (PyTorch among them, several hundred MB), and `mnemos
-embeddings download` fetches the model once (about 90 MB). Meaning search needs
-both. Without either, Mnemos still works, but recall matches words only and no
-new belief is proposed; the agent's wake and an empty recall say so, and
-`mnemos doctor` shows which mode you're in (`Semantic:`). To keep recall to
-words on purpose without the agent being told each session, set
-`MNEMOS_WORDS_ONLY_NOTICE=off` where its MCP server and hooks run.
+model's libraries (PyTorch among them, a download of 200 to 250 MB on a Mac or
+Windows), and `mnemos embeddings download` fetches the model once (about 90
+MB). Already have memories? `mnemos embeddings index` makes them all searchable
+by meaning at once ([more on meaning search](docs/guide.md#meaning-search)).
+Meaning search needs both the libraries and the model. Without either, Mnemos
+still works, but recall matches words only and no new belief is proposed; the
+agent's wake and an empty recall say so, and `mnemos doctor` shows which mode
+you're in (`Semantic:`). To keep recall to words on purpose without the agent
+being told each session, set `MNEMOS_WORDS_ONLY_NOTICE=off` where its MCP
+server and hooks run.
 
 The distribution package is `mnemos-continuity`. The Python import package and CLI
 command are still `mnemos`.

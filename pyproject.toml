@@ -51,7 +51,9 @@ dependencies = [
 mcp = []
 
 # Local semantic recall, no API key and nothing leaves the machine. Costs
-# roughly 700 MB once torch is resolved, which is why it is not core: on a
+# 200 to 250 MB of downloads on a Mac or Windows, and over 3 GB on Linux unless
+# PyTorch's processor-only build is chosen (docs/guide.md, "Meaning Search"),
+# which is why it is not core: on a
 # real store it changed ~8% of retrieval results, and the continuity path
 # does not use embeddings at all. `mnemos doctor` always states which
 # retrieval this install actually has.

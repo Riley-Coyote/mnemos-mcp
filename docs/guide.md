@@ -17,8 +17,10 @@ mnemos hooks install claude-code --write
 
 Mnemos needs Python 3.10 or newer. Install it somewhere it will stay: the
 hooks call the `mnemos` that set them up, by its full path. The `embeddings`
-extra brings the local model's libraries (PyTorch among them, several hundred
-MB), and `mnemos embeddings download` fetches the model once (about 90 MB).
+extra brings the local model's libraries (PyTorch among them), and `mnemos
+embeddings download` fetches the model once (about 90 MB). On Linux those
+libraries are over 3 GB unless you ask for the processor-only ones:
+[Meaning Search](#meaning-search) has the command.
 
 Then start Claude Code: it wakes with its memory, and the memory tools are there.
 Its first session starts by making sure the memory carries. If something isn't
@@ -75,9 +77,8 @@ server `--name`, give `mnemos uninstall` the same.
 
 Without the `embeddings` extra, Mnemos still works, but recall matches words
 only, and an idea the agent keeps returning to can't be noticed, so no new
-belief is ever proposed. To add it later, run
-`pip install "mnemos-continuity[embeddings]"` in the same environment, then
-`mnemos embeddings download` once to fetch the model.
+belief is ever proposed. [Meaning Search](#meaning-search) says how to add it
+later, and how to bring in the memories you already have.
 
 Your sessions share one copy of that model. The first to need it starts a small
 process that holds it, about 460 MB, the others ask that one, and it leaves half
@@ -160,6 +161,54 @@ mnemos doctor
 
 The package distribution name is `mnemos-continuity` because `mnemos` is already
 occupied on PyPI. The import package and CLI command remain `mnemos`.
+
+### Meaning Search
+
+Finding a memory by what it means, not only by its words, takes two things: the
+`embeddings` extra (the local model's libraries, PyTorch among them) and the
+model itself, which `mnemos embeddings download` fetches once (about 90 MB).
+
+**What it downloads.** On a Mac or Windows, 200 to 250 MB of libraries. On Linux,
+over 3 GB: there pip brings PyTorch's libraries for NVIDIA graphics cards too.
+Mnemos's model is small and runs on the processor, so the processor-only PyTorch
+is enough: about 350 MB to download, and 1.5 GB on disk instead of 6. With pipx:
+
+```bash
+pipx install "mnemos-continuity[mcp,embeddings]" \
+  --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"
+```
+
+With pip, install PyTorch first, and the second command keeps it:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "mnemos-continuity[mcp,embeddings]"
+```
+
+**"No space left on device", with room on the disk.** pip unpacks in the
+temporary folder, and on some Linux machines `/tmp` is small. Point it somewhere
+roomier: `mkdir -p ~/pip-tmp`, then put `TMPDIR=~/pip-tmp` in front of the
+install command.
+
+**Adding it later.** Install the extra where Mnemos already is (with pipx, the
+command above with `--force`), then:
+
+```bash
+mnemos embeddings download            # the model, once
+mnemos embeddings index               # the memories you already have
+```
+
+A memory kept before meaning search was there is found by its words until it's
+indexed. That happens a little at a time, with each new memory and each upkeep
+run; `mnemos embeddings index` does all of them at once, and running it again
+does no harm. `mnemos doctor` says how many are ready ("4 of 4 active memories
+searchable by meaning").
+
+**A command on its own is slower.** The model loads each time a program starts.
+A session loads it once, and then answers in a moment. A command such as `mnemos
+search` borrows an open session's copy when there is one, and is quick. With
+none, it loads its own: a few seconds on most machines, ten or more on a small
+shared server. It hasn't stopped.
 
 ---
 
@@ -1155,6 +1204,8 @@ mnemos init                           # Initialize a database
 mnemos remember "Prefers tabs"        # Capture continuity from the CLI
 mnemos log                            # A page of the agent's days, and its notes to answer (this machine only)
 mnemos stats                          # Memory statistics
+mnemos embeddings download            # Fetch the local model for meaning search, once
+mnemos embeddings index               # Make every memory searchable by meaning now (safe to run again)
 mnemos search "debugging strategies"  # Search memories, by meaning and words (writes nothing)
 mnemos memories --json                # Every active and dormant memory, for an app
 mnemos correct <id> "new words"       # Correct a memory, in your own words
