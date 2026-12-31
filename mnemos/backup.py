@@ -6,8 +6,9 @@ import hashlib
 import os
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
+from urllib.parse import quote_from_bytes
 
 from .file_security import secure_directory, secure_file
 
@@ -33,12 +34,19 @@ def _remove_sidecars(path: Path) -> None:
         path.with_name(path.name + suffix).unlink(missing_ok=True)
 
 
+def _open_read_only(path: PurePath) -> sqlite3.Connection:
+    """Quote literal file names before adding SQLite URI options."""
+    # Keep a Windows UNC server in the path. SQLite rejects a remote URI authority.
+    filename = quote_from_bytes(os.fsencode(path))
+    return sqlite3.connect(f"file:{filename}?mode=ro", uri=True)
+
+
 def check_database(path: str | Path) -> dict[str, Any]:
     """Open a database read-only and run SQLite's complete integrity check."""
     db_path = Path(path).expanduser().resolve()
     if not db_path.is_file():
         raise FileNotFoundError(f"Database not found: {db_path}")
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = _open_read_only(db_path)
     try:
         rows = [row[0] for row in conn.execute("PRAGMA integrity_check").fetchall()]
         if rows != ["ok"]:
@@ -147,7 +155,7 @@ def restore_backup(
         # Into the live file through SQLite's backup, not a file swap: a swapped
         # file under an open connection is overruled by that connection's old WAL,
         # and the restore is silently undone.
-        source_conn = sqlite3.connect(f"file:{backup_path}?mode=ro", uri=True)
+        source_conn = _open_read_only(backup_path)
         destination_conn = sqlite3.connect(str(destination_path))
         try:
             destination_conn.execute("PRAGMA busy_timeout = 5000")
@@ -162,7 +170,7 @@ def restore_backup(
         temp_path = destination_path.with_name(
             f".{destination_path.name}.{os.getpid()}.restore.tmp"
         )
-        source_conn = sqlite3.connect(f"file:{backup_path}?mode=ro", uri=True)
+        source_conn = _open_read_only(backup_path)
         destination_conn = sqlite3.connect(str(temp_path))
         try:
             source_conn.backup(destination_conn)
@@ -206,7 +214,7 @@ def _restore_marks(path: Path) -> dict[str, Any]:
     for each table that holds the agent's memory, its row count and a digest of
     every row, so a restore that undid even one change (a forget that only
     archived a row) is caught, not just one that lost rows."""
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = _open_read_only(path)
     try:
         tables = {
             row[0]
