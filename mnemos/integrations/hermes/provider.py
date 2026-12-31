@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ... import llm
-from ...simple_runtime import RECALL_RESULTS, MnemosRuntime, format_health_card
+from ...simple_runtime import RECALL_RESULTS, MnemosRuntime, NothingChanged, format_health_card
 from ...store.embedding_index import GEMINI, LOCAL, EmbeddingIndex, embedding_choice
 from ...store.embedding_index import _LOCAL_EXTRA_HINT as _MEANING_BY_PIP
 from ...store.sqlite_store import EngramStore
@@ -1211,11 +1211,11 @@ class MnemosMemoryProviderCore:
             # it (previous_content, newer Hermes) or a piece of it (old_text,
             # which Hermes requires to match one entry). A remove may carry
             # no content at all, only these.
-            predecessors = self._mirrored_entries(
-                target,
-                whole=_own_words(meta.get("previous_content")),
-                piece=_own_words(meta.get("old_text")) or (clean if action != "replace" else ""),
-            )
+            entry = {
+                "whole": _own_words(meta.get("previous_content")),
+                "piece": _own_words(meta.get("old_text")) or (clean if action != "replace" else ""),
+            }
+            predecessors = self._mirrored_entries(target, **entry)
             if action != "replace":
                 # Forgotten only when the mirrored entries that match are one
                 # entry; otherwise nothing here is retired on a guess.
@@ -1229,11 +1229,26 @@ class MnemosMemoryProviderCore:
                 # so a later replace or remove finds it; the same line kept
                 # twice before 0.6.7 is let go of with it.
                 self._prefetch_cache.clear()
-                first, *again = predecessors
-                for predecessor in again:
-                    self._runtime.correct("", target_id=predecessor, action="forget")
-                self._runtime.correct(f"{clean}\n\nContext: {context}", target_id=first, action="update")
-                return
+                # Refused when another session changed the entry while its
+                # replacement was written. Hermes holds the new words by then and
+                # never sends them again, so it's tried again with the entry as it
+                # stands now, and never with another that only looks like it. With
+                # the entry gone, the new words are kept as a new one's are,
+                # unless they're here already.
+                for _ in range(3):
+                    first, *again = predecessors
+                    for predecessor in again:
+                        self._runtime.correct("", target_id=predecessor, action="forget")
+                    try:
+                        self._runtime.correct_memory(first, f"{clean}\n\nContext: {context}", person=False)
+                        return
+                    except NothingChanged:
+                        still = self._mirrored_entries(target, **entry)
+                        predecessors = [found for found in still if found in predecessors]
+                    if not predecessors:
+                        break
+                if self._mirrored_entries(target, whole=clean, exact=True):
+                    return
         if action == "add" and clean and self._mirrored_entries(target, whole=clean, exact=True):
             # Hermes answers an add of a line it already holds, word for word,
             # with success, and keeps the line once: so does Mnemos.
