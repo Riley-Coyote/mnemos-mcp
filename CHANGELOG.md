@@ -2,15 +2,26 @@
 
 ## Unreleased
 
-- A late correction can no longer replace a forgotten memory. If the memory
-  is withdrawn, replaced or changes state or standing while a correction
-  is being prepared, the correction stops before saving. A memory that faded
-  naturally can still be corrected.
-- If recall and a forget or correction overlap, recall can no longer bring
-  the withdrawn memory back from the archive. Both fixes share the maintenance
-  rule increase from 30 to 31.
-  Restart open sessions and workers together after upgrading. Older sessions
-  can still accept corrections even when they can no longer run upkeep.
+- **A late correction no longer replaces what you've let go of.** Writing a correction takes a moment.
+  If the memory is let go of, replaced, changed or brought back from the archive in that moment,
+  nothing is saved and the answer says so. If it only goes quiet or fades, it's corrected as before.
+  Correcting a memory you had already let go of, by its id, used to save the words as a new one; now
+  it saves nothing, and says that too. And a recall that overlaps a forget or a correction can't
+  bring the old memory back. Restart your sessions and workers together after updating: older ones
+  still take corrections, without these checks. Maintenance rule 31. (#45, by @quippy-dev)
+- **A memory in use is the one its id names.** An older Mnemos could bring back a memory that a
+  correction had replaced. Forgetting or correcting it by its memory id acted on the newer version,
+  and left the old one in use. Now it acts on the one you named.
+- **A backup opens the file you chose, whatever its name.** With a `#`, a `?` or a `%20` in the name,
+  backing up, inspecting or restoring could open the file beside it, or none. (#46, by @quippy-dev) A
+  quiet hour that works on a copy had the same slip.
+- **The shared pool looks through the whole pool.** `SharedPool.get_shared` asked for one kind of
+  memory filtered after it had counted to the limit, so a match behind enough memories of another
+  kind was never returned. Kind, visibility and state are all part of the search now. (#47, by
+  @jiangwang887)
+- **The guides say what meaning search really downloads.** Over 3 GB on Linux, and how to install it
+  in about 350 MB instead; how to bring in the memories kept before it was there; and why a command
+  on its own is slower than a session. (Reported in #23 and #24)
 
 ## 0.9.0 (2026-12-28)
 
