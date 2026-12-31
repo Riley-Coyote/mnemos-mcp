@@ -6252,9 +6252,12 @@ class MnemosRuntime:
 
         A forget or correction can change the reason while the memory stays
         archived. Check it under the same write lock that restores the row.
+        Read-only, or run by code older than the store, this restores nothing
+        and so waits for no lock: the memory is read as it lies.
         """
         assert self._store is not None
-        with self._store.transaction() if not self._read_only else nullcontext():
+        stays = self._read_only or self._older_than_store() is not None
+        with nullcontext() if stays else self._store.transaction():
             current = self._store.get_engram_in_scope(engram.id, **self._scope_args())
             if current is None or current.lineage.superseded_by:
                 return None
@@ -6262,7 +6265,7 @@ class MnemosRuntime:
                 return current  # Another recall already brought it back.
             if self._store.archive_reason(current.id) not in RECALLABLE_ARCHIVE_REASONS:
                 return None
-            if self._read_only or self._older_than_store() is not None:
+            if stays or self._older_than_store() is not None:
                 return current
             restored = resharpen(self._store, current.id)
             if restored is not None:

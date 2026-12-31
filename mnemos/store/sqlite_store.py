@@ -250,6 +250,14 @@ FADED_ARCHIVE_REASONS = ("decay_below_threshold", "low_accessibility")
 EARLY_LESSON_ARCHIVE_REASON = "drawn before its memory faded"
 RECALLABLE_ARCHIVE_REASONS = FADED_ARCHIVE_REASONS + (EARLY_LESSON_ARCHIVE_REASON,)
 
+# A memory (as ``e``) no correction has replaced. One replaced and later brought
+# back by older code can fade in its turn: its reason then says it faded, and
+# only its lineage says why it must not come back.
+_NEVER_REPLACED = (
+    "COALESCE(CASE WHEN json_valid(e.lineage) "
+    "THEN json_extract(e.lineage, '$.superseded_by') END, '') = ''"
+)
+
 # Why a memory is in the archive when its person let it go: `mnemos forget`,
 # run by the person rather than in an agent's shell. Like the agent's forget it
 # was chosen, so it is not recallable and never comes back. The agent's next
@@ -3124,7 +3132,7 @@ class EngramStore:
             "SELECT e.* FROM engrams e JOIN archive a ON a.id = e.id "
             "WHERE e.state = 'archived' AND e.owner_agent_id = ? "
             "AND e.person_id = ? AND e.project_scope = ? "
-            f"AND a.archive_reason IN ({reasons})"
+            f"AND a.archive_reason IN ({reasons}) AND {_NEVER_REPLACED}"
         )
         params: list[Any] = [agent_id, person_id, project_scope, *RECALLABLE_ARCHIVE_REASONS]
         if before_id is not None:
@@ -3143,7 +3151,7 @@ class EngramStore:
             "SELECT COUNT(*) FROM engrams e JOIN archive a ON a.id = e.id "
             "WHERE e.state = 'archived' AND e.owner_agent_id = ? "
             "AND e.person_id = ? AND e.project_scope = ? "
-            f"AND a.archive_reason IN ({reasons})",
+            f"AND a.archive_reason IN ({reasons}) AND {_NEVER_REPLACED}",
             (agent_id, person_id, project_scope, *RECALLABLE_ARCHIVE_REASONS),
         ).fetchone()
         return int(row[0]) if row else 0
