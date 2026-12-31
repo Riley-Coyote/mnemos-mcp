@@ -56,6 +56,7 @@ import threading
 from .authorship import (
     called, clean_model_id, each_version, memory_names, model_version, same_mind, same_self, says_no_version,
 )
+from .backup import _open_read_only
 from .core.engram import _gen_ulid
 from .cue import local_day
 from .setup import state
@@ -1851,7 +1852,7 @@ def run_hour(kind: str, *, db_path: str | None = None, agent_id: str | None = No
             if store_copy:
                 folder.mkdir()
                 store = folder / "store.db"
-                src = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
+                src = _open_read_only(live)
                 dst = sqlite3.connect(store)
                 try:
                     src.backup(dst)

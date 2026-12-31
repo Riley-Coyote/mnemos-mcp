@@ -567,6 +567,22 @@ def test_copy_run_leaves_the_live_store_identical(db, home):
         writer.close()
 
 
+def test_copy_run_copies_the_store_it_was_given_whatever_its_name(home):
+    """In a SQLite address a bare ``#`` ends the file name, so the hour could
+    copy the store beside this one."""
+    db, beside = home / '.mnemos/Family#2.db', home / '.mnemos/Family'
+    for path, words in ((db, 'ours'), (beside, 'theirs')):
+        store = EngramStore(path)
+        store.set_meta('whose', words)
+        store.close()
+
+    record = run(db, store_copy=True)
+
+    assert record['status'] == 'done', record
+    copy = hour_folder(home, record) / 'store.db'
+    assert [r['value'] for r in rows(copy, "SELECT value FROM meta WHERE key = 'whose'")] == ['ours']
+
+
 def test_copy_run_notices_a_write_to_the_live_store(db, monkeypatch):
     monkeypatch.setenv('FAKE_CLAUDE_SCENARIO', 'writes_live')
     monkeypatch.setenv('FAKE_LIVE_DB', str(db))
