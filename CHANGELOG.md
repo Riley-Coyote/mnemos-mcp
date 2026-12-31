@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-31)
+
+The main fixes are to correcting and forgetting. If an older Mnemos brought back a memory you had
+corrected, let go of it with this version: until now, naming it by its id let go of the newer one.
+
+Sessions keep the code they started with, so restart them after updating, and update everything that
+opens the same memory. Once this version has opened one, 0.9.0 still writes to it but leaves its
+upkeep alone. The Hermes plugin moves with it (`mnemos-continuity>=0.9.1,<0.10`).
 
 - **A late correction no longer replaces what you've let go of.** Writing a correction takes a moment.
   If the memory is let go of, replaced, changed or brought back from the archive in that moment,

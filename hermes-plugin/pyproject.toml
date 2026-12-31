@@ -1,6 +1,6 @@
 [project]
 name = "hermes-plugin-mnemos"
-version = "0.9.0"
+version = "0.9.1"
 description = "Hermes Agent memory provider plugin: Mnemos"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -10,7 +10,7 @@ license = "Apache-2.0"
 # reviewed and what Hermes installs stay close: a store 0.9.0 has opened, 0.8.0 keeps writing to
 # but no longer maintains, so it waits for its own pin.
 dependencies = [
-    "mnemos-continuity>=0.9.0,<0.10",
+    "mnemos-continuity>=0.9.1,<0.10",
 ]
 
 # Nothing to build: this folder is the plugin, not a package.
