@@ -27,13 +27,25 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
+import unicodedata
 from array import array
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
+# The vowel signs and other marks of the scripts from Devanagari (Hindi) to
+# Sinhala. They are neither letters nor digits, yet they stand inside words,
+# which cutting at them left in pieces too short to count: "किताब" became "क",
+# "त", "ब". A joiner (U+200C, U+200D) after one is inside the word too. The
+# index cuts there as well, but it does the same to a quoted word, and looks
+# for its pieces side by side. Thai, the next block, is left out: it puts no
+# spaces between words, so there a whole sentence would become one word.
+_SIGNS = "".join(
+    chr(code) for code in range(0x0900, 0x0E00) if unicodedata.category(chr(code)).startswith("M")
+)
+
 # letters and digits; underscore separates, as it does for unicode61
-_TOKEN = re.compile(r"[^\W_]+")
+_TOKEN = re.compile(rf"[^\W_]+(?:[{_SIGNS}][\u200c\u200d]?[^\W_]*)*")
 
 
 def fts_words(text: str, min_len: int = 3) -> list[str]:

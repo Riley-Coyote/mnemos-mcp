@@ -30,7 +30,7 @@ from ..code_version import MAINTENANCE_CODE_VERSION
 from ..file_security import secure_directory, secure_file
 from ..place import nearness
 from .embedding_index import PASSAGE_TABLE_SQL
-from .fts import is_common
+from .fts import fts_words, is_common
 from .live import LiveMemories, live_memories
 from ..core.engram import Connection, Engram, VersionRef
 from ..core.belief import Belief
@@ -1031,8 +1031,7 @@ def _split_tags(tags: str | list[str] | tuple[str, ...] | None) -> list[str]:
 
 
 def _tokenize(text: str) -> set[str]:
-    clean = "".join(ch.lower() if ch.isalnum() else " " for ch in text)
-    return {token for token in clean.split() if len(token) > 2}
+    return {word.lower() for word in fts_words(text)}
 
 
 def _lexical_score(query: str, text: str) -> float:
